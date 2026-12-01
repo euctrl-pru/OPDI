@@ -191,22 +191,28 @@ def test_module_does_not_import_spark():
     assert "pyspark" not in src
 
 
-def test_the_airport_source_columns_list_every_value_the_pipeline_writes():
-    """Step 03 writes aerodrome, out_of_area and undetermined; step 04b writes
-    runway_event. A reader needs all four explained."""
+def test_the_airport_source_columns_list_every_value_of_the_published_release():
+    """Step 03 writes aerodrome and undetermined; step 04b writes runway_event.
+    A reader needs all three explained.
+
+    Step 03 also writes out_of_area (with the code 'OOA' in adep/ades), but
+    only in a run with European coverage. The published release is worldwide
+    and never holds it, so the descriptions do not mention it.
+    """
     from opdi.output.schema import FLIGHT_LIST
 
     by_name = {c.name: c for c in FLIGHT_LIST}
     for name in ("adep_source", "ades_source"):
         text = by_name[name].description
-        for value in ("aerodrome", "out_of_area", "undetermined", "runway_event"):
+        for value in ("aerodrome", "undetermined", "runway_event"):
             assert f"'{value}'" in text, (name, value)
 
 
-def test_the_airport_columns_explain_the_out_of_area_code():
+def test_the_airport_columns_explain_null():
+    """adep and ades are NULL when no airport was found, as for an overflight.
+    'OOA' is not described: see the test above."""
     from opdi.output.schema import FLIGHT_LIST
 
     by_name = {c.name: c for c in FLIGHT_LIST}
     for name in ("adep", "ades"):
-        assert "'OOA'" in by_name[name].description
         assert "NULL" in by_name[name].description

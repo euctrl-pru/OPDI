@@ -16,15 +16,16 @@ The published OPDI files can be queried with SQL without downloading them:
 
 Every column name, type and description is taken from
 :mod:`opdi.output.schema`, so the SQL always matches the files. The files
-``sql/trino/tables.sql``, ``sql/trino/views.sql`` and ``sql/views.sql`` in
-this package are the output of this module with the default arguments.
+``sql/trino/tables.sql``, ``sql/trino/views.sql``, ``sql/trino/comments.sql``
+and ``sql/views.sql`` in this package are the output of this module with the
+default arguments.
 Regenerate them with::
 
     python -m opdi.sql.render
 """
 
 from pathlib import Path
-from typing import Iterable, List
+from typing import Iterable, List, Optional, Tuple
 
 from opdi.output.schema import (
     CLASSIC_EVENT_COLUMNS,
@@ -182,6 +183,51 @@ def trino_tables(
     return "\n".join(parts)
 
 
+def comment_statements(
+    catalog: str = DEFAULT_CATALOG, schema: str = DEFAULT_SCHEMA
+) -> List[Tuple[str, Optional[str], str, str]]:
+    """The comment of every published table and column, as Trino statements.
+
+    ``CREATE TABLE IF NOT EXISTS`` (see :func:`trino_tables`) leaves a table
+    that already exists unchanged, comments included. After the descriptions
+    in :mod:`opdi.output.schema` change, these statements bring the comments
+    of existing tables up to date.
+
+    Returns:
+        One ``(table, column, comment, statement)`` per comment, table
+        comment first. ``column`` is ``None`` for the table's own comment.
+        ``comment`` is the text as Trino keeps it (see :func:`short_comment`).
+    """
+    out: List[Tuple[str, Optional[str], str, str]] = []
+    for table, columns, table_comment in _TABLES:
+        name = f"{catalog}.{schema}.{table}"
+        text = short_comment(table_comment)
+        out.append((table, None, text, f"COMMENT ON TABLE {name} IS {_quote(text)};"))
+        for c in columns:
+            text = short_comment(c.description)
+            out.append(
+                (table, c.name, text, f"COMMENT ON COLUMN {name}.{c.name} IS {_quote(text)};")
+            )
+    return out
+
+
+def trino_comments(catalog: str = DEFAULT_CATALOG, schema: str = DEFAULT_SCHEMA) -> str:
+    """Trino statements that set the comment of every published table and column.
+
+    Run them on tables that already exist after the descriptions changed;
+    ``python -m opdi.sql.apply_comments`` runs only those that differ.
+    """
+    header = _trino_header(catalog, schema) + (
+        "-- Sets the comments of tables that already exist. CREATE TABLE IF NOT EXISTS\n"
+        "-- (tables.sql) leaves an existing table and its comments unchanged, so run\n"
+        "-- these after the descriptions change, or use\n"
+        "--     python -m opdi.sql.apply_comments\n"
+        "-- to run only the statements whose comment differs.\n"
+    )
+    lines = [statement for _, _, _, statement in comment_statements(catalog, schema)]
+    return header + "\n".join(lines) + "\n"
+
+
 def _measurements_query(source: str, columns: Iterable[Column]) -> str:
     """The rows of the measurements view, one SELECT per measurement type.
 
@@ -330,7 +376,7 @@ def write_files(
     location: str = DEFAULT_LOCATION,
     folder: Path = _PACKAGE_FOLDER,
 ) -> List[Path]:
-    """Write the three SQL files into ``folder``.
+    """Write the four SQL files into ``folder``.
 
     Returns:
         The paths written.
@@ -338,6 +384,7 @@ def write_files(
     outputs = {
         folder / "trino" / "tables.sql": trino_tables(catalog, schema, location),
         folder / "trino" / "views.sql": trino_views(catalog, schema),
+        folder / "trino" / "comments.sql": trino_comments(catalog, schema),
         folder / "views.sql": duckdb_views_template(),
     }
     for path, text in outputs.items():

@@ -71,6 +71,7 @@ How the files are written, so that readers can find rows quickly:
 """
 
 import datetime as dt
+import json
 import os
 import subprocess
 import uuid
@@ -1047,28 +1048,67 @@ def _publish_day(
     return counts
 
 
-def pipeline_commit() -> str:
-    """Identifier of the OPDI software version that is running.
-
-    Taken from the ``OPDI_COMMIT`` environment variable when it is set (for
-    example in a container image), otherwise from git when the package runs
-    from a git checkout, otherwise ``"unknown"``.
-    """
-    env = os.environ.get("OPDI_COMMIT")
-    if env:
-        return env
+def _git_head(folder: str) -> Optional[str]:
+    """The commit checked out in ``folder``, or ``None`` when git cannot tell."""
     try:
         out = subprocess.run(
             ["git", "rev-parse", "HEAD"],
-            cwd=os.path.dirname(os.path.abspath(__file__)),
+            cwd=folder,
             capture_output=True,
             text=True,
             timeout=10,
             check=True,
         )
-        return out.stdout.strip() or "unknown"
     except (OSError, subprocess.SubprocessError):
-        return "unknown"
+        return None
+    return out.stdout.strip() or None
+
+
+def _installed_commit() -> Optional[str]:
+    """The commit pip recorded when it installed the package, if any.
+
+    pip writes ``direct_url.json`` next to the package's metadata. For an
+    install from git (``pip install "opdi @ git+https://..."``, as in the
+    container image) it holds the exact commit; for an install from a local
+    folder it holds the folder, which may be a git checkout.
+    """
+    try:
+        from importlib.metadata import PackageNotFoundError, distribution
+
+        text = distribution("opdi").read_text("direct_url.json")
+    except (ImportError, PackageNotFoundError):
+        return None
+    if not text:
+        return None
+    try:
+        info = json.loads(text)
+    except ValueError:
+        return None
+    commit = (info.get("vcs_info") or {}).get("commit_id")
+    if commit:
+        return commit
+    url = info.get("url") or ""
+    if url.startswith("file://"):
+        return _git_head(url[len("file://") :])
+    return None
+
+
+def pipeline_commit() -> str:
+    """Identifier of the OPDI software version that is running.
+
+    In order: the ``OPDI_COMMIT`` environment variable when it is set; git,
+    when the package runs from a git checkout; the commit pip recorded when
+    it installed the package (an install from git, as in the container
+    image, or from a local checkout); otherwise ``"unknown"``.
+    """
+    env = os.environ.get("OPDI_COMMIT")
+    if env:
+        return env
+    return (
+        _git_head(os.path.dirname(os.path.abspath(__file__)))
+        or _installed_commit()
+        or "unknown"
+    )
 
 
 def publish_range(
