@@ -117,10 +117,7 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "string",
         "",
         "Unique identifier of the flight. Usually it is the identifier of its track "
-        "(the position reports of one aircraft under one call sign). A track that "
-        "lands, stops and takes off again holds several flights: <track>-L1, "
-        "<track>-L2 and so on, in time order. Removing that ending gives the "
-        "identifier of the track.",
+        "(the position reports of one aircraft under one call sign).",
         "ID",
         "identity",
     ),
@@ -129,7 +126,7 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "string",
         "",
         "ICAO 24-bit address of the aircraft's transponder, written as six hexadecimal "
-        "characters. It normally stays with one aircraft.",
+        "characters.",
         "ICAO24",
         "identity",
     ),
@@ -146,8 +143,7 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "date",
         "UTC",
         "Date of the flight: the day on which its track was first seen. A day's files "
-        "hold the flights of that date. The flights of a track that holds several "
-        "share the date of the track, also a flight that started after midnight.",
+        "hold the flights of that date.",
         "DOF",
         "identity",
     ),
@@ -156,11 +152,8 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "adep",
         "string",
         "",
-        "Departure airport, as its four-letter ICAO code. 'OOA' (out of area) when "
-        "the track began at the edge of the covered area, so the flight departed "
-        "from somewhere outside it. This occurs only in data built with European "
-        "coverage. NULL when no departure airport could be identified, which "
-        "includes every overflight.",
+        "Departure airport, as its four-letter ICAO code. NULL when no departure "
+        "airport could be identified, which includes every overflight.",
         "ADEP",
         "airports",
     ),
@@ -168,11 +161,8 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "ades",
         "string",
         "",
-        "Destination airport, as its four-letter ICAO code. 'OOA' (out of area) when "
-        "the track ended at the edge of the covered area, so the flight continued "
-        "to somewhere outside it. This occurs only in data built with European "
-        "coverage. NULL when no destination airport could be identified, which "
-        "includes every overflight.",
+        "Destination airport, as its four-letter ICAO code. NULL when no "
+        "destination airport could be identified, which includes every overflight.",
         "ADES",
         "airports",
     ),
@@ -202,8 +192,8 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "near which the track began, found from the position and height of its first "
         "reports. 'runway_event': adep was taken from a take-off detected on one of "
         "that airport's runways, which takes precedence over the first method. "
-        "'out_of_area': adep is 'OOA'. 'undetermined': no airport could be "
-        "identified and adep is NULL, as for an overflight.",
+        "'undetermined': no airport could be identified and adep is NULL, as for "
+        "an overflight.",
         "ADEP_SOURCE",
         "airports",
     ),
@@ -211,12 +201,10 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "ades_source",
         "string",
         "",
-        "How the destination airport was decided, with the same four values as "
+        "How the destination airport was decided, with the same three values as "
         "adep_source: 'aerodrome' (found from the last reports of the track), "
         "'runway_event' (taken from a landing detected on one of the airport's "
-        "runways), 'out_of_area' (ades is 'OOA') and 'undetermined' (ades is NULL). "
-        "The airports where a track that holds several flights stopped are always "
-        "'runway_event'.",
+        "runways) and 'undetermined' (ades is NULL).",
         "ADES_SOURCE",
         "airports",
     ),
@@ -225,8 +213,8 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "registration",
         "string",
         "",
-        "Registration of the aircraft (its tail number), from the OpenSky aircraft "
-        "database. NULL when the aircraft is not in that database.",
+        "Registration of the aircraft (its tail number). NULL when the registration "
+        "is not known.",
         "REGISTRATION",
         "aircraft",
     ),
@@ -234,7 +222,7 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "model",
         "string",
         "",
-        "Aircraft model, from the OpenSky aircraft database.",
+        "Aircraft model.",
         "MODEL",
         "aircraft",
     ),
@@ -242,7 +230,7 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "typecode",
         "string",
         "",
-        "ICAO aircraft type designator, for example A320, from the OpenSky aircraft " "database.",
+        "ICAO aircraft type designator, for example A320.",
         "TYPECODE",
         "aircraft",
     ),
@@ -251,7 +239,7 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "string",
         "",
         "ICAO aircraft description, for example L2J for a landplane with two jet "
-        "engines, from the OpenSky aircraft database.",
+        "engines.",
         "ICAO_AIRCRAFT_CLASS",
         "aircraft",
     ),
@@ -259,7 +247,7 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "icao_operator",
         "string",
         "",
-        "Three-letter ICAO code of the aircraft operator, from the OpenSky aircraft " "database.",
+        "Three-letter ICAO code of the aircraft operator.",
         "ICAO_OPERATOR",
         "aircraft",
     ),
@@ -269,9 +257,7 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "timestamp",
         "UTC",
         "Time of the first position report of the flight received by the OpenSky "
-        "Network. For a flight that is not the first of its track, the time at which "
-        "the track was divided: the in-block time after the previous landing, else the "
-        "midpoint of the stop.",
+        "Network.",
         "FIRST_SEEN",
         "times",
     ),
@@ -280,8 +266,7 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "timestamp",
         "UTC",
         "Time of the last position report of the flight received by the OpenSky "
-        "Network. For a flight that is not the last of its track, the time at which the "
-        "track was divided (see first_seen).",
+        "Network.",
         "LAST_SEEN",
         "times",
     ),
@@ -387,8 +372,7 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "track_duration_min",
         "double",
         "min",
-        "Time between first_seen and last_seen, in minutes (of the flight, on a track "
-        "that holds several). Very short tracks are often "
+        "Time between first_seen and last_seen, in minutes. Very short tracks are often "
         "pieces of a flight seen on the ground rather than whole flights. No row is "
         "removed on this value, so users can choose their own limit.",
         "TRACK_DURATION_MIN",
@@ -437,7 +421,7 @@ FLIGHT_LIST: Tuple[Column, ...] = (
         "version",
         "string",
         "",
-        "Version of the method that built this flight row, for example v5.0.0. It "
+        "Version of the method that built this flight row, for example v6.1.0. It "
         "changes only when that method changes.",
         "VERSION",
         "release",
@@ -489,8 +473,7 @@ EVENT_COLUMNS: Tuple[Column, ...] = (
         "",
         "Identifier of the event, written <flight_id>-E<nnnn>: nnnn counts the events of "
         "the flight in time order, with at least four digits, so the ids of a flight sort "
-        "in time order. An event whose flight is not in the flight list keeps the "
-        "pipeline's own identifier. It identifies the event within one release.",
+        "in time order. It identifies the event within one release.",
         "id",
         "event",
     ),
@@ -499,9 +482,7 @@ EVENT_COLUMNS: Tuple[Column, ...] = (
         "string",
         "",
         "Identifier of the flight the event belongs to. It matches flight_id in the "
-        "flight list. On a track that holds several flights, an event belongs to the "
-        "flight during which it happened. The taxi-in after a landing belongs to the "
-        "arriving flight up to the in-block time.",
+        "flight list.",
         "flight_id",
         "event",
     ),
@@ -602,8 +583,7 @@ MEASUREMENT_COLUMNS: Tuple[Column, ...] = (
         "double",
         "NM",
         "Distance flown from the start of the track to this event, along the received "
-        "positions, in nautical miles (NM, 1 NM = 1,852 m). On a track that holds "
-        "several flights it counts from the start of the track, not of the flight.",
+        "positions, in nautical miles (NM, 1 NM = 1,852 m).",
         "Distance flown (NM)",
         "measurement",
     ),
@@ -611,9 +591,7 @@ MEASUREMENT_COLUMNS: Tuple[Column, ...] = (
         "time_passed_s",
         "double",
         "s",
-        "Time from the first position of the track to this event, in seconds. On a "
-        "track that holds several flights it counts from the start of the track, not of "
-        "the flight.",
+        "Time from the first position of the track to this event, in seconds.",
         "Time Passed (s)",
         "measurement",
     ),
@@ -816,7 +794,7 @@ CATALOGUE: Tuple[Column, ...] = (
         "string",
         "",
         "Identifier of the version of the OPDI software (the git commit) that "
-        "published the day.",
+        "published the day. 'unknown' when that version could not be determined.",
         "commit",
         "release",
     ),

@@ -79,6 +79,11 @@ reader = [
     "duckdb>=1.0.0",
     "pandas>=1.5.0",
 ]
+# Updating the comments of the published tables on Trino
+# (python -m opdi.sql.apply_comments).
+trino = [
+    "trino>=0.328.0",
+]
 docs = [
     "sphinx>=7.0.0",
     "sphinx-autodoc-typehints>=1.23.0",

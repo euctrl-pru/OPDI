@@ -86,3 +86,50 @@ def test_a_comment_without_a_short_sentence_is_cut_at_a_word():
     text = "word " * 80
     short = render.short_comment(text)
     assert len(short) <= 256 and short.endswith("...") and " wor..." not in short
+
+
+# --- comments of existing tables ----------------------------------------------
+
+
+def test_comments_file_equals_a_fresh_render():
+    assert (SQL / "trino" / "comments.sql").read_text() == render.trino_comments()
+
+
+@pytest.mark.parametrize(
+    "table, columns",
+    [
+        ("flight_list", FLIGHT_LIST),
+        ("flight_events", FLIGHT_EVENTS),
+        ("flight_index", FLIGHT_INDEX),
+    ],
+)
+def test_every_column_has_a_comment_statement(table, columns):
+    text = render.trino_comments()
+    assert f"COMMENT ON TABLE minio.opdi.{table} IS '" in text
+    for c in columns:
+        comment = render.short_comment(c.description).replace("'", "''")
+        assert f"COMMENT ON COLUMN minio.opdi.{table}.{c.name} IS '{comment}';" in text, c.name
+
+
+def test_only_differing_comments_are_applied():
+    from opdi.sql.apply_comments import changed_statements
+
+    statements = render.comment_statements()
+    current = {(t, c): text for t, c, text, _ in statements}
+    assert changed_statements(current) == ([], [])
+
+    first_column = next(s for s in statements if s[0] == "flight_list" and s[1] is not None)
+    current[(first_column[0], first_column[1])] = "an old comment"
+    del current[("flight_events", "info")]
+    todo, missing = changed_statements(current)
+    assert todo == [first_column[3]]
+    assert missing == ["flight_events.info"]
+
+
+def test_a_table_missing_on_the_instance_is_reported_once():
+    from opdi.sql.apply_comments import changed_statements
+
+    current = {(t, c): text for t, c, text, _ in render.comment_statements() if t != "flight_index"}
+    todo, missing = changed_statements(current)
+    assert todo == []
+    assert missing == ["flight_index"]

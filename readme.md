@@ -137,6 +137,22 @@ column, with its type, unit and meaning, is declared once in
 `src/opdi/output/schema.py`, and the website's data dictionary is built from
 it.
 
+`CREATE TABLE IF NOT EXISTS` leaves a table that already exists unchanged,
+comments included. After the descriptions in the schema change, bring the
+comments on the Trino instance up to date with
+
+```bash
+pip install 'opdi[trino]'
+python -m opdi.sql.apply_comments --user <name> --catalog <catalog> --schema <schema> --dry-run
+python -m opdi.sql.apply_comments --user <name> --catalog <catalog> --schema <schema>
+```
+
+It reads the comments that are there and runs only the `COMMENT ON` statements
+whose text differs (`--dry-run` prints them without running them). It logs in
+to `trino.opensky-network.org` in the browser, like `trino
+--external-authentication`. All the statements are also in
+`src/opdi/sql/trino/comments.sql`.
+
 ## Installing the pipeline
 
 The pipeline needs Python 3.10 or later, Java 17 and Apache Spark 3.5 or
