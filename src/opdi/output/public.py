@@ -46,6 +46,27 @@ def window(day: dt.date, months: int = DEFAULT_MONTHS) -> tuple:
     return day - relativedelta(months=months), day
 
 
+def check_paths(source: str, target: str, buckets: bool = True) -> None:
+    """Refuse a target that could change the published folder.
+
+    The target must not be the source, hold it, or lie inside it; with
+    ``buckets`` (S3), it must also be in another bucket than the source, so
+    that a mistyped target never reaches the published files or the
+    pipeline's tables beside them.
+
+    Raises:
+        ValueError: If the target is refused.
+    """
+    src, dst = source.strip("/"), target.strip("/")
+    overlap = src == dst or dst.startswith(src + "/") or src.startswith(dst + "/")
+    same_bucket = buckets and src.split("/", 1)[0] == dst.split("/", 1)[0]
+    if overlap or same_bucket:
+        raise ValueError(
+            f"refusing to copy {source} into {target}: the public copy must be in another "
+            "bucket than the published files, so that nothing of them can be changed."
+        )
+
+
 def _rel(table: str, day: dt.date) -> str:
     return f"{table}/year={day:%Y}/dof={day:%Y-%m-%d}/{table}_{day:%Y%m%d}.parquet"
 
@@ -124,10 +145,14 @@ def copy_to_public(
         ``replaced``, ``present`` and ``removed`` (numbers of files),
         ``skipped`` (paths that were missing) and ``errors`` (one line per
         unexpected error).
+
+    Raises:
+        ValueError: If ``target`` could reach ``source`` (see :func:`check_paths`).
     """
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
 
+    check_paths(source, target, buckets=filesystem.type_name == "s3")
     first, last = window(day, months)
     result = {
         "days": [],
@@ -173,6 +198,22 @@ def copy_to_public(
                 complete = False
         if complete:
             listed.append(d)
+    if not dry_run:
+        # A day is listed when both its files are in the public copy, also when an error
+        # happened on it (a replace that failed leaves the old copy). When even that cannot
+        # be seen, the day keeps the place it had in the public catalogue.
+        before = _listed_before(filesystem, target)
+        listed = []
+        for d in wanted:
+            try:
+                there = all(
+                    _exists(filesystem, f"{target}/{_rel(table, d)}") for table in TABLES
+                )
+            except Exception as exc:  # noqa: BLE001
+                result["errors"].append(f"{target} {d}: {exc}")
+                there = d in before
+            if there:
+                listed.append(d)
     result["days"] = listed
 
     if dry_run:
@@ -227,7 +268,9 @@ def copy_to_public(
             _write_parquet(filesystem, index.filter(keep), f"{target}/index/{name}")
             written.add(name)
         except Exception as exc:  # noqa: BLE001
+            # The public index of that month is kept as it is.
             result["errors"].append(f"{src}: {exc}")
+            written.add(name)
     try:
         for info in filesystem.get_file_info(
             fs.FileSelector(f"{target}/index", allow_not_found=True)
@@ -244,6 +287,19 @@ def copy_to_public(
         f"{len(result['skipped'])} skipped, {len(result['errors'])} error(s)"
     )
     return result
+
+
+def _listed_before(filesystem, target: str) -> set:
+    """The days of the public catalogue as it is, or none when it cannot be read."""
+    import pyarrow.parquet as pq
+
+    try:
+        path = f"{target}/catalogue.parquet"
+        if not _exists(filesystem, path):
+            return set()
+        return set(pq.read_table(path, filesystem=filesystem).column("day").to_pylist())
+    except Exception:  # noqa: BLE001 - then no day is kept on its old place
+        return set()
 
 
 def _date_array(days: List[dt.date]):

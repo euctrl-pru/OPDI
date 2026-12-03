@@ -445,8 +445,12 @@ published again), removes from the public copy the days that left the window,
 and writes the catalogue and indexes of the days that are there. The published
 folder is only read. Files that are missing are skipped and reported; a day is
 listed only when both its files are there. It starts no Spark session and reads
-the S3 keys from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`; the key must
-read the warehouse and write `eurocontrol-public`. The Airflow DAG
+the S3 keys from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. One key does
+both sides (a copy between two buckets happens on the server) and needs, on
+`eurocontrol`, `s3:GetObject` and `s3:ListBucket`, and on `eurocontrol-public`,
+`s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:ListBucket` (without
+`ListBucket`, a file that is not there yet is reported as access denied). It
+refuses a target in the bucket of the published files. The Airflow DAG
 `opdi-public-copy` runs it every day and after each successful publish.
 
 ## Coverage: worldwide or Europe

@@ -286,3 +286,81 @@ def test_the_s3_endpoint_and_ca_file_come_from_the_environment(monkeypatch):
     public.s3_filesystem("https://s3.example.org")
     assert seen["endpoint_override"] == "https://minio.internal"
     assert seen["tls_ca_file_path"] == "/etc/cluster-ca/ca.crt"
+
+
+@pytest.mark.parametrize(
+    "source, target",
+    [
+        ("eurocontrol/opdi/v2.0.0/published", "eurocontrol/opdi/v2.0.0/published"),
+        ("eurocontrol/opdi/v2.0.0/published", "eurocontrol/opdi/v2.0.0/published/"),
+        ("eurocontrol/opdi/v2.0.0/published", "eurocontrol/opdi/v2.0.0"),
+        ("eurocontrol/opdi/v2.0.0/published", "eurocontrol/opdi/v2.0.0/published/copy"),
+        ("eurocontrol/opdi/v2.0.0/published", "eurocontrol/elsewhere"),
+    ],
+)
+def test_a_target_in_the_source_bucket_is_refused(source, target):
+    from opdi.output.public import check_paths
+
+    with pytest.raises(ValueError, match="refus"):
+        check_paths(source, target)
+
+
+def test_a_target_in_another_bucket_is_accepted():
+    from opdi.output.public import check_paths
+
+    check_paths("eurocontrol/opdi/v2.0.0/published", "eurocontrol-public/opdi/v2.0.0")
+
+
+def test_a_target_overlapping_the_source_changes_nothing(roots):
+    source, _ = roots
+    before = {p: Path(source, p).read_bytes() for p in _files(source)}
+    with pytest.raises(ValueError, match="refus"):
+        _run((source, source))
+    with pytest.raises(ValueError, match="refus"):
+        _run((source, str(Path(source).parent)))
+    assert {p: Path(source, p).read_bytes() for p in _files(source)} == before
+
+
+class _Flaky(_Handler):
+    """Raises on looking at paths under one folder, or on reading one file."""
+
+    def __init__(self, info_under=None, read=None):
+        super().__init__()
+        self.info_under, self.read = info_under, read
+
+    def get_file_info(self, paths):
+        if self.info_under and any(p.startswith(self.info_under) for p in paths):
+            raise OSError("transient")
+        return super().get_file_info(paths)
+
+    def open_input_file(self, path):
+        if self.read and self.read in path:
+            raise OSError("transient read")
+        return super().open_input_file(path)
+
+
+def _catalogue_days(target):
+    return pq.read_table(Path(target, "catalogue.parquet")).column("day").to_pylist()
+
+
+def test_errors_never_drop_days_whose_files_are_there(roots):
+    source, target = roots
+    _run(roots)
+    flaky = fs.PyFileSystem(_Flaky(info_under=f"{target}/flight_events"))
+    result = _run(roots, filesystem=flaky)
+    assert result["errors"]
+    assert _catalogue_days(target) == list(DAYS[1:])
+    assert sorted(p.name for p in Path(target, "index").iterdir()) == [
+        "flight_index_202606.parquet",
+        "flight_index_202611.parquet",
+    ]
+
+
+def test_an_index_that_cannot_be_read_keeps_the_public_one(roots):
+    source, target = roots
+    _run(roots)
+    before = Path(target, "index", "flight_index_202611.parquet").read_bytes()
+    flaky = fs.PyFileSystem(_Flaky(read="flight_index_202611"))
+    result = _run(roots, filesystem=flaky)
+    assert result["errors"]
+    assert Path(target, "index", "flight_index_202611.parquet").read_bytes() == before
