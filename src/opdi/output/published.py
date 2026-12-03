@@ -1123,7 +1123,7 @@ def _publish_day(
     ]
     if legacy:
         # Publishing beside it would leave the day in two places, and the
-        # empty-file guard below would not see the file it protects.
+        # check against an empty file below would not see the file it protects.
         raise ValueError(
             f"{day} is still published in the flat layout ({', '.join(legacy)}). Move the "
             "published files into the partition folders first, with: "
