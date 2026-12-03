@@ -263,9 +263,7 @@ def copy_to_public(
                 result["skipped"].append(src)
                 log(f"  skipped, no index: {src}")
                 continue
-            index = pq.read_table(src, filesystem=filesystem)
-            keep = pc.is_in(index.column("dof"), value_set=_date_array(days))
-            _write_parquet(filesystem, index.filter(keep), f"{target}/index/{name}")
+            _copy_index(filesystem, src, f"{target}/index/{name}", set(days))
             written.add(name)
         except Exception as exc:  # noqa: BLE001
             # The public index of that month is kept as it is.
@@ -287,6 +285,44 @@ def copy_to_public(
         f"{len(result['skipped'])} skipped, {len(result['errors'])} error(s)"
     )
     return result
+
+
+#: Rows read at a time when an index is filtered. A month's index holds about
+#: six million rows, close to 1 GB in memory; the copy runs in a small pod.
+INDEX_BATCH_ROWS = 100_000
+
+
+def _copy_index(filesystem, src: str, dst: str, days: set) -> None:
+    """Write the rows of ``src`` whose ``dof`` is one of ``days`` to ``dst``.
+
+    When every day of the index is in ``days`` (each month of the window but
+    the first), the file is copied as it is, on the server. Otherwise it is
+    filtered in batches of :data:`INDEX_BATCH_ROWS` rows, so the index is never
+    read whole into memory.
+    """
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    with filesystem.open_input_file(src) as handle:
+        dofs = pq.ParquetFile(handle).read(columns=["dof"]).column("dof")
+        present = set(pc.unique(dofs).to_pylist())
+    if present <= days:
+        _with_parent(filesystem, dst, lambda: filesystem.copy_file(src, dst))
+        return
+    value_set = _date_array(sorted(days))
+
+    def write() -> None:
+        with filesystem.open_input_file(src) as handle:
+            parquet = pq.ParquetFile(handle)
+            with pq.ParquetWriter(
+                dst, parquet.schema_arrow, filesystem=filesystem, compression="zstd"
+            ) as writer:
+                for batch in parquet.iter_batches(batch_size=INDEX_BATCH_ROWS):
+                    kept = batch.filter(pc.is_in(batch.column("dof"), value_set=value_set))
+                    if kept.num_rows:
+                        writer.write_batch(kept)
+
+    _with_parent(filesystem, dst, write)
 
 
 def _listed_before(filesystem, target: str) -> set:
