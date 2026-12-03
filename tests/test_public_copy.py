@@ -266,3 +266,23 @@ def test_publish_public_runs_on_local_folders(roots, monkeypatch):
     assert code == 0
     assert Path(target, _rel("flight_events", DAYS[2])).is_file()
     assert Path(target, "catalogue.parquet").is_file()
+
+
+def test_the_s3_endpoint_and_ca_file_come_from_the_environment(monkeypatch):
+    from opdi.output import public
+
+    seen = {}
+    monkeypatch.setattr(public.fs, "S3FileSystem", lambda **kw: seen.update(kw) or "s3")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "id")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
+    monkeypatch.delenv("OPDI_S3_ENDPOINT", raising=False)
+    monkeypatch.delenv("OPDI_S3_CA_FILE", raising=False)
+    public.s3_filesystem("https://s3.example.org")
+    assert seen["endpoint_override"] == "https://s3.example.org"
+    assert "tls_ca_file_path" not in seen and seen["access_key"] == "id"
+
+    monkeypatch.setenv("OPDI_S3_ENDPOINT", "https://minio.internal")
+    monkeypatch.setenv("OPDI_S3_CA_FILE", "/etc/cluster-ca/ca.crt")
+    public.s3_filesystem("https://s3.example.org")
+    assert seen["endpoint_override"] == "https://minio.internal"
+    assert seen["tls_ca_file_path"] == "/etc/cluster-ca/ca.crt"

@@ -256,11 +256,17 @@ def s3_filesystem(endpoint: Optional[str] = None):
     """The S3 file system of the OPDI warehouse, with the keys of the environment.
 
     The keys are read from ``AWS_ACCESS_KEY_ID`` and ``AWS_SECRET_ACCESS_KEY``.
+    ``OPDI_S3_ENDPOINT`` replaces ``endpoint`` (inside the cluster, the
+    internal address of the storage), and ``OPDI_S3_CA_FILE`` names the
+    certificate (PEM) that signs that address's TLS certificate.
     """
     import os
 
-    return fs.S3FileSystem(
-        access_key=os.environ.get("AWS_ACCESS_KEY_ID"),
-        secret_key=os.environ.get("AWS_SECRET_ACCESS_KEY"),
-        endpoint_override=endpoint or None,
-    )
+    options = {
+        "access_key": os.environ.get("AWS_ACCESS_KEY_ID"),
+        "secret_key": os.environ.get("AWS_SECRET_ACCESS_KEY"),
+        "endpoint_override": os.environ.get("OPDI_S3_ENDPOINT") or endpoint or None,
+    }
+    if os.environ.get("OPDI_S3_CA_FILE"):
+        options["tls_ca_file_path"] = os.environ["OPDI_S3_CA_FILE"]
+    return fs.S3FileSystem(**options)
