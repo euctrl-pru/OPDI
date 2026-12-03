@@ -4,14 +4,14 @@ For each day, this step writes two files into the published folder, each in
 the folder of its day, partitioned by year and date of flight the way Hive,
 DuckDB, pyarrow and Trino read it (``year=YYYY/dof=YYYY-MM-DD/``):
 
-* ``flight_list/year=YYYY/dof=YYYY-MM-DD/flight_list_YYYYMMDD.parquet``: one row per flight whose track
-  started that day. A track that lands and, after a stop on the ground, takes
-  off again holds several flights (:mod:`opdi.pipeline.flight_legs`). They
+* ``flight_list/year=YYYY/dof=YYYY-MM-DD/flight_list_YYYYMMDD.parquet``: one row
+  per flight whose track started that day. A track that lands and, after a
+  stop on the ground, takes off again holds several flights (:mod:`opdi.pipeline.flight_legs`). They
   all have the day of their track, also a flight that started after
   midnight, so the flights of one track are always in one file.
-* ``flight_events/year=YYYY/dof=YYYY-MM-DD/flight_events_YYYYMMDD.parquet``: one row per event of those
-  flights. Each row carries the event's measurements as columns and the columns
-  of its flight. A flight keeps all its events in the file of the day it
+* ``flight_events/year=YYYY/dof=YYYY-MM-DD/flight_events_YYYYMMDD.parquet``: one
+  row per event of those flights. Each row carries the event's measurements
+  as columns and the columns of its flight. A flight keeps all its events in the file of the day it
   started, also the events that happen after midnight. An event is stored
   under the day of its track, and the file of a day looks for the flights of
   its events in the flight lists of that day and of the days before and after
@@ -78,6 +78,7 @@ How the files are written, so that readers can find rows quickly:
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import uuid
 from dataclasses import dataclass
@@ -836,6 +837,101 @@ def update_catalogue(
         old = spark.read.parquet(layout.catalogue).filter(F.col("day") != F.lit(day))
         new = old.select(*[c.name for c in CATALOGUE]).unionByName(new)
     write_single_file(new, layout.catalogue, sort_by=("day",), tmp_root=layout.tmp)
+
+
+# --- moving to the partitioned layout -------------------------------------------
+
+
+def _legacy_days(files: _Files, layout: PublishedLayout, table: str) -> list:
+    """The days that still have a file of ``table`` in the flat layout."""
+    pattern = re.compile(rf"^{table}_(\d{{8}})\.parquet$")
+    days = []
+    for name in files.list_names(f"{layout.root}/{table}"):
+        match = pattern.match(name)
+        if match:
+            days.append(dt.datetime.strptime(match.group(1), "%Y%m%d").date())
+    return days
+
+
+def migrate_to_hive(spark: SparkSession, layout: PublishedLayout, dry_run: bool = False) -> Dict:
+    """Move the files of the flat layout into the partition folders.
+
+    Before the partition folders, a day's files were
+    ``<table>/<table>_YYYYMMDD.parquet``. Each such file of the flight list
+    and the flight events is moved, under the same name, to
+    ``<table>/year=YYYY/dof=YYYY-MM-DD/``; its content is not read or
+    rewritten. The monthly index of every month that had a file moved is
+    then rebuilt, so that its ``file`` column holds the new paths.
+
+    Running it again is safe. When a file is already at its new place and
+    gone from the old one, there is nothing to do. When it is at both (a move
+    that stopped part way, as a move on S3 is a copy and then a delete), the
+    old one is removed if both have the same size; otherwise it stops and
+    names the two files, so that someone can look at them.
+
+    The publish lock is held while files move, so a publish never runs at
+    the same time. A dry run takes no lock, moves nothing and reports what
+    would move.
+
+    Args:
+        spark: The Spark session.
+        layout: Where the published files are.
+        dry_run: Only report what would be moved.
+
+    Returns:
+        ``moved`` (files moved, or that would be), ``skipped`` (files already
+        at their new place, whose old copy was removed), ``months`` (the
+        months whose index was rebuilt, as ``YYYY-MM``) and ``left`` (files
+        still in the flat layout afterwards).
+
+    Raises:
+        RuntimeError: If a file is in both places with different sizes.
+        PublishLockedError: If a publish holds the lock.
+    """
+    files = _Files(spark)
+    if dry_run:
+        return _migrate(spark, files, layout, dry_run=True)
+    with PublishLock(spark, layout):
+        return _migrate(spark, files, layout, dry_run=False)
+
+
+def _migrate(spark, files: _Files, layout: PublishedLayout, dry_run: bool) -> Dict:
+    moved, skipped, months = 0, 0, set()
+    for table in PUBLISHED_TABLES:
+        table_moved = 0
+        for day in _legacy_days(files, layout, table):
+            source = getattr(layout, f"legacy_{table}")(day)
+            target = getattr(layout, table)(day)
+            if files.exists(target):
+                if _size(spark, source) != _size(spark, target):
+                    raise RuntimeError(
+                        f"{source} is also at its new place {target}, with a different size: "
+                        "check which one is right, remove the other and run the migration again."
+                    )
+                if not dry_run:
+                    files.delete(source)
+                skipped += 1
+            else:
+                if not dry_run:
+                    files.rename(source, target)
+                table_moved += 1
+            months.add(day.replace(day=1))
+        moved += table_moved
+        print(f"  {table}: {table_moved} file(s) {'to move' if dry_run else 'moved'}")
+    if not dry_run:
+        for month in sorted(months):
+            update_index(spark, layout, month)
+            print(f"  index of {month:%Y-%m} rebuilt")
+    left = []
+    if not dry_run:
+        for t in PUBLISHED_TABLES:
+            left += [getattr(layout, f"legacy_{t}")(d) for d in _legacy_days(files, layout, t)]
+    return {
+        "moved": moved,
+        "skipped": skipped,
+        "months": [] if dry_run else [f"{m:%Y-%m}" for m in sorted(months)],
+        "left": left,
+    }
 
 
 # --- one day ----------------------------------------------------------------
