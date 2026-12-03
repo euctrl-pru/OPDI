@@ -540,7 +540,9 @@ def test_the_flights_of_a_track_are_published_in_the_day_of_their_track(spark, t
     index = {r["flight_id"]: r for r in pq.read_table(layout.flight_index(DAY)).to_pylist()}
     assert sorted(index) == ["trk_a-L1", "trk_a-L2", "trk_b"]
     assert index["trk_a-L2"]["dof"] == DAY
-    assert index["trk_a-L2"]["file"] == f"flight_list/flight_list_{DAY:%Y%m%d}.parquet"
+    assert index["trk_a-L2"]["file"] == (
+        f"flight_list/year={DAY:%Y}/dof={DAY:%Y-%m-%d}/flight_list_{DAY:%Y%m%d}.parquet"
+    )
 
 
 # --- event ids from the flight, rounded values ---------------------------------

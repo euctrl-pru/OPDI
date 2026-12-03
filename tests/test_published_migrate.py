@@ -49,7 +49,7 @@ def published(spark, tmp_path_factory):
 
 
 @pytest.fixture()
-def flat(published, tmp_path):
+def flat(spark, published, tmp_path):
     """A copy of the two days in the flat layout of before the partition folders."""
     root = tmp_path / "published"
     shutil.copytree(published, root)
@@ -58,7 +58,25 @@ def flat(published, tmp_path):
         for day in (DAY, NEXT):
             Path(_new(layout, table, day)).rename(_legacy(layout, table, day))
         shutil.rmtree(root / table / "year=2026")
+    _flat_index(spark, layout)
     return layout
+
+
+def _flat_index(spark, layout):
+    """Give the June index the flat paths it had before the partition folders."""
+    from pyspark.sql import functions as F
+
+    from opdi.output.published import write_single_file
+
+    path = layout.flight_index(DAY)
+    index = spark.read.parquet(path).withColumn(
+        "file", F.regexp_replace("file", "year=[0-9]{4}/dof=[0-9-]{10}/", "")
+    )
+    write_single_file(index, path, tmp_root=layout.tmp)
+
+
+def _index_files(spark, layout):
+    return {r["file"] for r in spark.read.parquet(layout.flight_index(DAY)).collect()}
 
 
 def test_migration_moves_flat_files_and_rebuilds_the_index(spark, flat):
@@ -129,3 +147,27 @@ def test_migrate_hive_command_is_wired():
     args = orchestration._parser().parse_args(["migrate-hive", "--dry-run"])
     assert args.command == "migrate-hive" and args.dry_run is True
     assert orchestration._parser().parse_args(["migrate-hive"]).dry_run is False
+
+
+def test_a_rerun_after_the_moves_rebuilds_an_index_left_with_flat_paths(spark, flat):
+    # A first run moved every file, then stopped before rebuilding the indexes.
+    for table in PUBLISHED_TABLES:
+        for day in (DAY, NEXT):
+            Path(_new(flat, table, day)).parent.mkdir(parents=True, exist_ok=True)
+            Path(_legacy(flat, table, day)).rename(_new(flat, table, day))
+    assert all("year=" not in f for f in _index_files(spark, flat))
+    result = migrate_to_hive(spark, flat)
+    assert result["moved"] == 0 and result["months"] == ["2026-06"]
+    assert _index_files(spark, flat) == {
+        "flight_list/year=2026/dof=2026-06-14/flight_list_20260614.parquet",
+        "flight_list/year=2026/dof=2026-06-15/flight_list_20260615.parquet",
+    }
+
+
+def test_publishing_a_day_still_in_the_flat_layout_asks_for_the_migration(spark, flat):
+    storage = _Storage(_working_tables(spark))
+    with pytest.raises(ValueError, match="migrate-hive"):
+        publish_day(spark, storage, DAY, flat, commit="abc")
+    assert not Path(flat.flight_list(DAY)).exists()
+    assert Path(flat.legacy_flight_list(DAY)).is_file()
+    assert not Path(flat.state, "publish.lock").exists()

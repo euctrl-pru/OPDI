@@ -853,6 +853,21 @@ def _legacy_days(files: _Files, layout: PublishedLayout, table: str) -> list:
     return days
 
 
+def _stale_index_months(spark, files: _Files, layout: PublishedLayout) -> set:
+    """The months whose index has a ``file`` that is not in the partition folders."""
+    pattern = re.compile(r"^flight_index_(\d{6})\.parquet$")
+    stale = set()
+    for name in files.list_names(f"{layout.root}/index"):
+        match = pattern.match(name)
+        if not match:
+            continue
+        month = dt.datetime.strptime(match.group(1), "%Y%m").date()
+        index = spark.read.parquet(layout.flight_index(month))
+        if index.filter(~F.col("file").rlike(_INDEX_FILE_PATTERN)).limit(1).count():
+            stale.add(month)
+    return stale
+
+
 def migrate_to_hive(spark: SparkSession, layout: PublishedLayout, dry_run: bool = False) -> Dict:
     """Move the files of the flat layout into the partition folders.
 
@@ -867,7 +882,9 @@ def migrate_to_hive(spark: SparkSession, layout: PublishedLayout, dry_run: bool 
     gone from the old one, there is nothing to do. When it is at both (a move
     that stopped part way, as a move on S3 is a copy and then a delete), the
     old one is removed if both have the same size; otherwise it stops and
-    names the two files, so that someone can look at them.
+    names the two files, so that someone can look at them. An index whose
+    paths are still flat is rebuilt too, also when no file moves in this
+    run (a run that stopped after its moves and before the indexes).
 
     The publish lock is held while files move, so a publish never runs at
     the same time. A dry run takes no lock, moves nothing and reports what
@@ -918,8 +935,11 @@ def _migrate(spark, files: _Files, layout: PublishedLayout, dry_run: bool) -> Di
             months.add(day.replace(day=1))
         moved += table_moved
         print(f"  {table}: {table_moved} file(s) {'to move' if dry_run else 'moved'}")
+    rebuilt = []
     if not dry_run:
-        for month in sorted(months):
+        # Also the indexes a run that stopped after its moves left with flat paths.
+        rebuilt = sorted(months | _stale_index_months(spark, files, layout))
+        for month in rebuilt:
             update_index(spark, layout, month)
             print(f"  index of {month:%Y-%m} rebuilt")
     left = []
@@ -929,7 +949,7 @@ def _migrate(spark, files: _Files, layout: PublishedLayout, dry_run: bool) -> Di
     return {
         "moved": moved,
         "skipped": skipped,
-        "months": [] if dry_run else [f"{m:%Y-%m}" for m in sorted(months)],
+        "months": [f"{m:%Y-%m}" for m in rebuilt],
         "left": left,
     }
 
@@ -1057,6 +1077,8 @@ def publish_day(
             run), if a published file with rows would be replaced by an empty
             one and ``allow_empty`` is not set, or if the session's time zone
             is not UTC.
+            A day whose files are still in the flat layout of before the
+            partition folders is refused too (see :func:`migrate_to_hive`).
         PublishLockedError: If another publish into the same release holds the
             lock, or a stopped one left it (see :class:`PublishLock`).
     """
@@ -1094,6 +1116,19 @@ def _publish_day(
     values_rounded=True,
 ) -> Dict:
     files = _Files(spark)
+    legacy = [
+        getattr(layout, f"legacy_{t}")(day)
+        for t in PUBLISHED_TABLES
+        if files.exists(getattr(layout, f"legacy_{t}")(day))
+    ]
+    if legacy:
+        # Publishing beside it would leave the day in two places, and the
+        # empty-file guard below would not see the file it protects.
+        raise ValueError(
+            f"{day} is still published in the flat layout ({', '.join(legacy)}). Move the "
+            "published files into the partition folders first, with: "
+            f"python -m opdi.orchestration migrate-hive"
+        )
     flight_rows = _with_flight_rows(
         storage, _day_rows(storage, FLIGHT_LIST_TABLE, "DOF", day, day), day, day
     )
