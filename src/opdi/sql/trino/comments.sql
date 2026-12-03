@@ -11,7 +11,6 @@ COMMENT ON TABLE minio.opdi.flight_list IS 'OPDI flight list, release v2.0.0: on
 COMMENT ON COLUMN minio.opdi.flight_list.flight_id IS 'Unique identifier of the flight. Usually it is the identifier of its track (the position reports of one aircraft under one call sign).';
 COMMENT ON COLUMN minio.opdi.flight_list.icao24 IS 'ICAO 24-bit address of the aircraft''s transponder, written as six hexadecimal characters.';
 COMMENT ON COLUMN minio.opdi.flight_list.flt_id IS 'Call sign broadcast by the aircraft, for example DLH123.';
-COMMENT ON COLUMN minio.opdi.flight_list.dof IS 'Date of the flight: the day on which its track was first seen. A day''s files hold the flights of that date.';
 COMMENT ON COLUMN minio.opdi.flight_list.adep IS 'Departure airport, as its four-letter ICAO code. NULL when no departure airport could be identified, which includes every overflight.';
 COMMENT ON COLUMN minio.opdi.flight_list.ades IS 'Destination airport, as its four-letter ICAO code. NULL when no destination airport could be identified, which includes every overflight.';
 COMMENT ON COLUMN minio.opdi.flight_list.adep_p IS 'Other airports near the start of the track that the flight could have left from, as a comma-separated list of ICAO codes, nearest first.';
@@ -54,6 +53,8 @@ COMMENT ON COLUMN minio.opdi.flight_list.movement_dep IS 'True when this row cou
 COMMENT ON COLUMN minio.opdi.flight_list.movement_arr IS 'True when this row counts as an arrival: the row names an airport, it is not a fragment counted on another row, and there is evidence that the aircraft flew (a detected runway time, an airport at the other end, or a crossing of one of the distance...';
 COMMENT ON COLUMN minio.opdi.flight_list.version IS 'Version of the method that built this flight row, for example v6.1.0. It changes only when that method changes.';
 COMMENT ON COLUMN minio.opdi.flight_list.release IS 'Name of the data release the row belongs to (v2.0.0). It is the same on every row of a release.';
+COMMENT ON COLUMN minio.opdi.flight_list.year IS 'Year of the date of flight (dof), taken from the folder year=YYYY that holds the file. It is not stored inside the file.';
+COMMENT ON COLUMN minio.opdi.flight_list.dof IS 'Date of the flight: the day on which its track was first seen. A day''s files hold the flights of that date.';
 COMMENT ON TABLE minio.opdi.flight_events IS 'OPDI flight events, release v2.0.0: one row per event, with the event''s measurements and its flight''s columns, one file per day.';
 COMMENT ON COLUMN minio.opdi.flight_events.event_id IS 'Identifier of the event, written <flight_id>-E<nnnn>: nnnn counts the events of the flight in time order, with at least four digits, so the ids of a flight sort in time order. It identifies the event within one release.';
 COMMENT ON COLUMN minio.opdi.flight_events.flight_id IS 'Identifier of the flight the event belongs to. It matches flight_id in the flight list.';
@@ -76,7 +77,6 @@ COMMENT ON COLUMN minio.opdi.flight_events.pms_leg_distance_nm IS 'Distance flow
 COMMENT ON COLUMN minio.opdi.flight_events.pms_direct_to_distance_nm IS 'Distance from the aircraft to the merge point when it left the leg, in nautical miles (NM). It is set only on pms-leg-exit events and is NULL on every other event. Rounded to 3 decimals.';
 COMMENT ON COLUMN minio.opdi.flight_events.icao24 IS 'ICAO 24-bit address of the aircraft''s transponder, written as six hexadecimal characters.';
 COMMENT ON COLUMN minio.opdi.flight_events.flt_id IS 'Call sign broadcast by the aircraft, for example DLH123.';
-COMMENT ON COLUMN minio.opdi.flight_events.dof IS 'Date of the flight: the day on which its track was first seen. A day''s files hold the flights of that date.';
 COMMENT ON COLUMN minio.opdi.flight_events.adep IS 'Departure airport, as its four-letter ICAO code. NULL when no departure airport could be identified, which includes every overflight.';
 COMMENT ON COLUMN minio.opdi.flight_events.ades IS 'Destination airport, as its four-letter ICAO code. NULL when no destination airport could be identified, which includes every overflight.';
 COMMENT ON COLUMN minio.opdi.flight_events.adep_p IS 'Other airports near the start of the track that the flight could have left from, as a comma-separated list of ICAO codes, nearest first.';
@@ -119,6 +119,8 @@ COMMENT ON COLUMN minio.opdi.flight_events.movement_dep IS 'True when this row c
 COMMENT ON COLUMN minio.opdi.flight_events.movement_arr IS 'True when this row counts as an arrival: the row names an airport, it is not a fragment counted on another row, and there is evidence that the aircraft flew (a detected runway time, an airport at the other end, or a crossing of one of the distance...';
 COMMENT ON COLUMN minio.opdi.flight_events.flight_version IS 'Version of the method that built the flight''s row in the flight list (the version column of the flight list).';
 COMMENT ON COLUMN minio.opdi.flight_events.release IS 'Name of the data release the row belongs to (v2.0.0). It is the same on every row of a release.';
+COMMENT ON COLUMN minio.opdi.flight_events.year IS 'Year of the date of flight (dof), taken from the folder year=YYYY that holds the file. It is not stored inside the file.';
+COMMENT ON COLUMN minio.opdi.flight_events.dof IS 'Date of the flight: the day on which its track was first seen. A day''s files hold the flights of that date.';
 COMMENT ON TABLE minio.opdi.flight_index IS 'OPDI flight index, release v2.0.0: which daily file holds each flight, one file per month.';
 COMMENT ON COLUMN minio.opdi.flight_index.flight_id IS 'Unique identifier of the flight. Usually it is the identifier of its track (the position reports of one aircraft under one call sign).';
 COMMENT ON COLUMN minio.opdi.flight_index.icao24 IS 'ICAO 24-bit address of the aircraft''s transponder, written as six hexadecimal characters.';
