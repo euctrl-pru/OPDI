@@ -53,14 +53,32 @@ reproduced (see [Reproducing release v0.0.2](#reproducing-release-v002)).
 
 ## Reading the published files
 
-The files are Parquet files, one per table and day:
+The files are Parquet files, one per table and day, each in the folder of its
+day, partitioned by year and date of flight (`dof`) in the Hive layout that
+DuckDB, pyarrow, Spark and Trino read:
 
 ```
-<release>/flight_list/flight_list_YYYYMMDD.parquet
-<release>/flight_events/flight_events_YYYYMMDD.parquet
+<release>/flight_list/year=YYYY/dof=YYYY-MM-DD/flight_list_YYYYMMDD.parquet
+<release>/flight_events/year=YYYY/dof=YYYY-MM-DD/flight_events_YYYYMMDD.parquet
 <release>/index/flight_index_YYYYMM.parquet   # which day holds a flight
 <release>/catalogue.parquet                   # one row per published day
 ```
+
+Each file keeps its `dof` column, so a file read on its own still has its
+date. A reader of the folders gets `year` and `dof` from the folder names
+and reads only the files of the days a filter asks for:
+
+```sql
+-- DuckDB
+select dof, count(*)
+from read_parquet('s3://eurocontrol/opdi/v2.0.0/published/flight_events/*/*/*.parquet',
+                  hive_partitioning = true)
+where dof between '2026-06-01' and '2026-06-07'   -- or: where year = 2026
+group by dof;
+```
+
+With pyarrow, give the partition types:
+`pyarrow.dataset.partitioning(pa.schema([("year", pa.int32()), ("dof", pa.date32())]), flavor="hive")`.
 
 Event ids have the form `<flight_id>-E<nnnn>`, where `nnnn` counts the events
 of the flight in time order (at least four digits, so ids sort in time order as
@@ -128,6 +146,10 @@ con.sql("select type, count(*) from events group by type").show()
 
 The Trino definitions of the same tables and views are in
 `src/opdi/sql/trino/` (regenerate them with `python -m opdi.sql.render`). The
+tables `flight_list` and `flight_events` are partitioned by `year` and `dof`:
+a newly published day is visible in Trino once its partition is added with
+`CALL system.sync_partition_metadata('<schema>', '<table>', 'ADD')`, which
+the Airflow DAG runs after each publish. The
 catalogue (`catalogue.parquet`, one row per published day) has no Trino table:
 it is a single file at the top of the published folder, and a Trino table
 needs a folder of its own; read it with DuckDB or pandas. Column descriptions
@@ -152,6 +174,33 @@ whose text differs (`--dry-run` prints them without running them). It logs in
 to `trino.opensky-network.org` in the browser, like `trino
 --external-authentication`. All the statements are also in
 `src/opdi/sql/trino/comments.sql`.
+
+### Moving to the partitioned layout
+
+Releases published before the partition folders have the flat layout
+`<table>/<table>_YYYYMMDD.parquet`. Move them once, without recomputing
+anything, with
+
+```bash
+python -m opdi.orchestration migrate-hive --warehouse s3a://eurocontrol/opdi --dry-run
+python -m opdi.orchestration migrate-hive --warehouse s3a://eurocontrol/opdi
+```
+
+It moves each file, under the same name, into its `year=YYYY/dof=YYYY-MM-DD/`
+folder (on S3 a copy and a delete; the content is not read), rebuilds the
+monthly indexes with the new paths, and lists any file still in the flat
+layout (exit code 1 when there is one). It holds the publish lock, so run it
+while no publish runs (pause the DAG). Running it again is safe. Then, once,
+replace the two Trino tables, which were not partitioned (dropping an
+external table keeps its files):
+
+```sql
+DROP TABLE <catalog>.<schema>.flight_list;
+DROP TABLE <catalog>.<schema>.flight_events;
+-- run src/opdi/sql/trino/tables.sql and views.sql (rendered for the catalog and schema), then
+CALL <catalog>.system.sync_partition_metadata('<schema>', 'flight_list', 'ADD');
+CALL <catalog>.system.sync_partition_metadata('<schema>', 'flight_events', 'ADD');
+```
 
 ## Installing the pipeline
 
@@ -363,7 +412,7 @@ release has its own folder in it, the release root, for example
 
 | Folder | Holds |
 |--------|-------|
-| `published/` | The published files: `flight_list/`, `flight_events/`, `index/`, `catalogue.parquet` |
+| `published/` | The published files: `flight_list/` and `flight_events/` (in `year=YYYY/dof=YYYY-MM-DD/` folders), `index/`, `catalogue.parquet` |
 | `_state/` | Which steps of which days are finished, and the steps' progress logs |
 | other folders | The reference tables and the working tables of the steps |
 
