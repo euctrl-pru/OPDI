@@ -148,8 +148,9 @@ The Trino definitions of the same tables and views are in
 `src/opdi/sql/trino/` (regenerate them with `python -m opdi.sql.render`). The
 tables `flight_list` and `flight_events` are partitioned by `year` and `dof`:
 a newly published day is visible in Trino once its partition is added with
-`CALL system.sync_partition_metadata('<schema>', '<table>', 'ADD')`, which
-the Airflow DAG runs after each publish. The
+`CALL system.sync_partition_metadata('<schema>', '<table>', 'ADD')` (run it
+after each publish; the Airflow DAG does not, as the OPDI tables are not in
+Trino yet). The
 catalogue (`catalogue.parquet`, one row per published day) has no Trino table:
 it is a single file at the top of the published folder, and a Trino table
 needs a folder of its own; read it with DuckDB or pandas. Column descriptions
