@@ -237,3 +237,32 @@ def test_dry_run_changes_nothing(roots):
     _, target = roots
     assert not Path(target).exists()
     assert result["copied"] == 4 and result["days"] == list(DAYS[1:])
+
+
+def test_publish_public_command_is_wired():
+    from opdi import orchestration
+
+    args = orchestration._parser().parse_args(
+        ["publish-public", "--day", "2026-12-03", "--months", "6", "--dry-run"]
+    )
+    assert args.command == "publish-public" and args.dry_run is True
+    assert args.day == RUN and args.months == 6
+    defaults = orchestration._parser().parse_args(["publish-public"])
+    assert defaults.day is None and defaults.months == 6 and defaults.dry_run is False
+
+
+def test_publish_public_runs_on_local_folders(roots, monkeypatch):
+    from opdi import orchestration
+    from opdi.output.schema import RELEASE
+
+    source, target = roots
+    warehouse = str(Path(source).parent.parent / "wh")
+    Path(warehouse).mkdir()
+    Path(source).parent.rename(Path(warehouse, RELEASE))
+    monkeypatch.setattr(orchestration, "_public_filesystem", lambda config: fs.LocalFileSystem())
+    code = orchestration.main(
+        ["publish-public", "--warehouse", warehouse, "--day", "2026-12-03", "--target", target]
+    )
+    assert code == 0
+    assert Path(target, _rel("flight_events", DAYS[2])).is_file()
+    assert Path(target, "catalogue.parquet").is_file()
