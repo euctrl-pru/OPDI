@@ -364,3 +364,47 @@ def test_an_index_that_cannot_be_read_keeps_the_public_one(roots):
     result = _run(roots, filesystem=flaky)
     assert result["errors"]
     assert Path(target, "index", "flight_index_202611.parquet").read_bytes() == before
+
+
+def test_an_index_whose_days_are_all_there_is_copied_as_it_is(roots):
+    source, target = roots
+    _run(roots)
+    name = "flight_index_202611.parquet"
+    assert Path(target, "index", name).read_bytes() == Path(source, "index", name).read_bytes()
+
+
+def test_an_index_with_days_outside_the_window_keeps_only_the_days_there(roots):
+    source, target = roots
+    early = dt.date(2026, 6, 1)  # before the window, which starts on 2026-06-03
+    rows = [
+        {"flight_id": "f-early", "dof": early, "file": _rel("flight_list", early)},
+        {"flight_id": f"f-{DAYS[1]}", "dof": DAYS[1], "file": _rel("flight_list", DAYS[1])},
+    ]
+    pq.write_table(pa.Table.from_pylist(rows), Path(source, "index", "flight_index_202606.parquet"))
+    _run(roots)
+    june = pq.read_table(Path(target, "index", "flight_index_202606.parquet")).to_pylist()
+    assert [r["flight_id"] for r in june] == [f"f-{DAYS[1]}"]
+
+
+def test_an_index_is_never_read_whole_into_memory(roots, monkeypatch):
+    """A month's index is about 6 million rows: it is copied or filtered in batches."""
+    real = pq.read_table
+
+    def guarded(path, *args, **kwargs):
+        assert "/index/" not in str(path), f"read whole: {path}"
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(pq, "read_table", guarded)
+    source, target = roots
+    early = dt.date(2026, 6, 1)
+    rows = [
+        {"flight_id": "f-early", "dof": early, "file": _rel("flight_list", early)},
+        {"flight_id": f"f-{DAYS[1]}", "dof": DAYS[1], "file": _rel("flight_list", DAYS[1])},
+    ]
+    pq.write_table(pa.Table.from_pylist(rows), Path(source, "index", "flight_index_202606.parquet"))
+    result = _run(roots)
+    assert result["errors"] == []
+    assert sorted(p.name for p in Path(target, "index").iterdir()) == [
+        "flight_index_202606.parquet",
+        "flight_index_202611.parquet",
+    ]
