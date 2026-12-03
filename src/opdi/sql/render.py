@@ -310,6 +310,15 @@ def trino_views(catalog: str = DEFAULT_CATALOG, schema: str = DEFAULT_SCHEMA) ->
     )
 
 
+#: Options of ``read_parquet`` for the daily files: the partition columns
+#: ``year`` and ``dof`` come from the folders ``year=YYYY/dof=YYYY-MM-DD``,
+#: with their types given rather than guessed.
+_HIVE = (
+    "union_by_name = true, hive_partitioning = true, "
+    "hive_types = {'year': INTEGER, 'dof': DATE}"
+)
+
+
 def duckdb_views_template() -> str:
     """DuckDB statements that define six views over published files.
 
@@ -343,12 +352,12 @@ def duckdb_views_template() -> str:
             "(opdi.output.schema). Do not edit.\n"
             "-- DuckDB views over the published OPDI files. opdi.published.duckdb_views()\n"
             f"-- replaces {FLIGHT_LIST_FILES} and {FLIGHT_EVENTS_FILES} with the files to read.\n",
-            "-- The flight list files.\n"
+            "-- The flight list files, with year and dof from their partition folders.\n"
             "CREATE OR REPLACE VIEW flight_list AS\n"
-            f"SELECT * FROM read_parquet({FLIGHT_LIST_FILES}, union_by_name = true);\n",
-            "-- The flight events files, as published.\n"
+            f"SELECT * FROM read_parquet({FLIGHT_LIST_FILES}, {_HIVE});\n",
+            "-- The flight events files, as published, with year and dof from their folders.\n"
             "CREATE OR REPLACE VIEW flight_events AS\n"
-            f"SELECT * FROM read_parquet({FLIGHT_EVENTS_FILES}, union_by_name = true);\n",
+            f"SELECT * FROM read_parquet({FLIGHT_EVENTS_FILES}, {_HIVE});\n",
             _V0_COMMENT + "-- Events in the layout of release v0.0.2.\n"
             f"CREATE OR REPLACE VIEW events AS\nSELECT\n{events}\n"
             "FROM flight_events;\n",

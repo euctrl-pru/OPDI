@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS minio.opdi.flight_index (
     first_seen timestamp COMMENT 'Time of the first position report of the flight received by the OpenSky Network.',
     last_seen  timestamp COMMENT 'Time of the last position report of the flight received by the OpenSky Network.',
     dof        date COMMENT 'Date of the flight: the day on which its track was first seen. A day''s files hold the flights of that date.',
-    file       varchar COMMENT 'Path of the flight list file that holds the flight, relative to the published folder, for example flight_list/flight_list_20260614.parquet.'
+    file       varchar COMMENT 'Path of the flight list file that holds the flight, relative to the published folder, for example flight_list/year=2026/dof=2026-06-14/flight_list_20260614.parquet.'
 )
 COMMENT 'OPDI flight index, release v2.0.0: which daily file holds each flight, one file per month.'
 WITH (

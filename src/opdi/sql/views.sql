@@ -2,13 +2,13 @@
 -- DuckDB views over the published OPDI files. opdi.published.duckdb_views()
 -- replaces __FLIGHT_LIST_FILES__ and __FLIGHT_EVENTS_FILES__ with the files to read.
 
--- The flight list files.
+-- The flight list files, with year and dof from their partition folders.
 CREATE OR REPLACE VIEW flight_list AS
-SELECT * FROM read_parquet(__FLIGHT_LIST_FILES__, union_by_name = true);
+SELECT * FROM read_parquet(__FLIGHT_LIST_FILES__, union_by_name = true, hive_partitioning = true, hive_types = {'year': INTEGER, 'dof': DATE});
 
--- The flight events files, as published.
+-- The flight events files, as published, with year and dof from their folders.
 CREATE OR REPLACE VIEW flight_events AS
-SELECT * FROM read_parquet(__FLIGHT_EVENTS_FILES__, union_by_name = true);
+SELECT * FROM read_parquet(__FLIGHT_EVENTS_FILES__, union_by_name = true, hive_partitioning = true, hive_types = {'year': INTEGER, 'dof': DATE});
 
 -- The separate flight list, events and measurements tables in the layout of
 -- release v0.0.2. The identifiers are text and do not match the identifiers of

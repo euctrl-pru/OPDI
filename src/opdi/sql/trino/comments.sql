@@ -128,4 +128,4 @@ COMMENT ON COLUMN minio.opdi.flight_index.ades IS 'Destination airport, as its f
 COMMENT ON COLUMN minio.opdi.flight_index.first_seen IS 'Time of the first position report of the flight received by the OpenSky Network.';
 COMMENT ON COLUMN minio.opdi.flight_index.last_seen IS 'Time of the last position report of the flight received by the OpenSky Network.';
 COMMENT ON COLUMN minio.opdi.flight_index.dof IS 'Date of the flight: the day on which its track was first seen. A day''s files hold the flights of that date.';
-COMMENT ON COLUMN minio.opdi.flight_index.file IS 'Path of the flight list file that holds the flight, relative to the published folder, for example flight_list/flight_list_20260614.parquet.';
+COMMENT ON COLUMN minio.opdi.flight_index.file IS 'Path of the flight list file that holds the flight, relative to the published folder, for example flight_list/year=2026/dof=2026-06-14/flight_list_20260614.parquet.';
