@@ -704,7 +704,8 @@ FLIGHT_INDEX: Tuple[Column, ...] = tuple(
         "string",
         "",
         "Path of the flight list file that holds the flight, relative to the published "
-        "folder, for example flight_list/flight_list_20260614.parquet.",
+        "folder, for example "
+        "flight_list/year=2026/dof=2026-06-14/flight_list_20260614.parquet.",
         "file name",
         "identity",
     ),

@@ -1,13 +1,15 @@
 """Publishing one day of OPDI data.
 
-For each day, this step writes two files into the published folder:
+For each day, this step writes two files into the published folder, each in
+the folder of its day, partitioned by year and date of flight the way Hive,
+DuckDB, pyarrow and Trino read it (``year=YYYY/dof=YYYY-MM-DD/``):
 
-* ``flight_list/flight_list_YYYYMMDD.parquet``: one row per flight whose track
+* ``flight_list/year=YYYY/dof=YYYY-MM-DD/flight_list_YYYYMMDD.parquet``: one row per flight whose track
   started that day. A track that lands and, after a stop on the ground, takes
   off again holds several flights (:mod:`opdi.pipeline.flight_legs`). They
   all have the day of their track, also a flight that started after
   midnight, so the flights of one track are always in one file.
-* ``flight_events/flight_events_YYYYMMDD.parquet``: one row per event of those
+* ``flight_events/year=YYYY/dof=YYYY-MM-DD/flight_events_YYYYMMDD.parquet``: one row per event of those
   flights. Each row carries the event's measurements as columns and the columns
   of its flight. A flight keeps all its events in the file of the day it
   started, also the events that happen after midnight. An event is stored
@@ -47,7 +49,10 @@ What the values look like:
 
 How the files are written, so that readers can find rows quickly:
 
-* Each file is a single Parquet file compressed with zstd at level 9.
+* Each file is a single Parquet file compressed with zstd at level 9. It
+  keeps its ``dof`` column, so a file read on its own still has its date; a
+  reader of the folders gets ``dof`` from the folder name too, with the same
+  value, and ``year`` from the folder name only.
 * Rows are sorted: the flight list by departure airport and first-seen time,
   the events by flight and time. Each row group (a block of rows that a reader
   can skip as a whole) holds about 100,000 rows, and its minimum and maximum
@@ -142,6 +147,20 @@ def _ddl(columns: Iterable[Column]) -> str:
     return ", ".join(f"`{c.name}` {c.dtype}" for c in columns)
 
 
+#: The two daily tables, each a folder of the published folder.
+PUBLISHED_TABLES = ("flight_list", "flight_events")
+
+
+def partition_folder(day: dt.date) -> str:
+    """The partition folders of ``day``, ``year=YYYY/dof=YYYY-MM-DD``."""
+    return f"year={day:%Y}/dof={day:%Y-%m-%d}"
+
+
+def file_name(table: str, day: dt.date) -> str:
+    """Name of ``table``'s file of ``day``, ``<table>_YYYYMMDD.parquet``."""
+    return f"{table}_{day:%Y%m%d}.parquet"
+
+
 @dataclass(frozen=True)
 class PublishedLayout:
     """Where the published files of a release are.
@@ -158,13 +177,25 @@ class PublishedLayout:
         """The published folder beside the pipeline's working tables."""
         return cls(f"{storage.base_path.rstrip('/')}/published")
 
+    def day_folder(self, table: str, day: dt.date) -> str:
+        """Folder of ``table``'s file of ``day``: ``<root>/<table>/year=YYYY/dof=YYYY-MM-DD``."""
+        return f"{self.root}/{table}/{partition_folder(day)}"
+
     def flight_list(self, day: dt.date) -> str:
         """Path of the flight list file of ``day``."""
-        return f"{self.root}/flight_list/flight_list_{day:%Y%m%d}.parquet"
+        return f"{self.day_folder('flight_list', day)}/{file_name('flight_list', day)}"
 
     def flight_events(self, day: dt.date) -> str:
         """Path of the flight events file of ``day``."""
-        return f"{self.root}/flight_events/flight_events_{day:%Y%m%d}.parquet"
+        return f"{self.day_folder('flight_events', day)}/{file_name('flight_events', day)}"
+
+    def legacy_flight_list(self, day: dt.date) -> str:
+        """Where the flight list file of ``day`` was before the partition folders."""
+        return f"{self.root}/flight_list/{file_name('flight_list', day)}"
+
+    def legacy_flight_events(self, day: dt.date) -> str:
+        """Where the flight events file of ``day`` was before the partition folders."""
+        return f"{self.root}/flight_events/{file_name('flight_events', day)}"
 
     def flight_index(self, month: dt.date) -> str:
         """Path of the flight index of the month that contains ``month``."""
@@ -710,18 +741,28 @@ def clear_lock(spark: SparkSession, layout: PublishedLayout) -> bool:
 
 
 def _month_files(spark: SparkSession, layout: PublishedLayout, month: dt.date) -> list:
-    folder = f"{layout.root}/flight_list"
-    fs, p = _fs(spark, folder)
+    """The flight list files of the month that contains ``month``."""
+    year = f"{layout.root}/flight_list/year={month:%Y}"
+    fs, p = _fs(spark, year)
     if not fs.exists(p):
         return []
-    prefix = f"flight_list_{month:%Y%m}"
-    return sorted(
-        f"{folder}/{s.getPath().getName()}"
-        for s in fs.listStatus(p)
-        if s.isFile()
-        and s.getPath().getName().startswith(prefix)
-        and s.getPath().getName().endswith(".parquet")
-    )
+    prefix = f"dof={month:%Y-%m}-"
+    found = []
+    for day in fs.listStatus(p):
+        if not (day.isDirectory() and day.getPath().getName().startswith(prefix)):
+            continue
+        folder = f"{year}/{day.getPath().getName()}"
+        found.extend(
+            f"{folder}/{s.getPath().getName()}"
+            for s in fs.listStatus(day.getPath())
+            if s.isFile() and s.getPath().getName().endswith(".parquet")
+        )
+    return sorted(found)
+
+
+#: The part of a flight list file's path that the index stores: the path
+#: relative to the published folder.
+_INDEX_FILE_PATTERN = r"(flight_list/year=[0-9]{4}/dof=[0-9]{4}-[0-9]{2}-[0-9]{2}/[^/]+)$"
 
 
 def update_index(spark: SparkSession, layout: PublishedLayout, month: dt.date) -> int:
@@ -743,7 +784,7 @@ def update_index(spark: SparkSession, layout: PublishedLayout, month: dt.date) -
     if files:
         index = spark.read.parquet(*files).select(
             *names,
-            F.concat(F.lit("flight_list/"), F.col("_metadata.file_name")).alias("file"),
+            F.regexp_extract(F.col("_metadata.file_path"), _INDEX_FILE_PATTERN, 1).alias("file"),
         )
     else:
         index = spark.createDataFrame([], _ddl(FLIGHT_INDEX))
