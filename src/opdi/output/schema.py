@@ -704,7 +704,8 @@ FLIGHT_INDEX: Tuple[Column, ...] = tuple(
         "string",
         "",
         "Path of the flight list file that holds the flight, relative to the published "
-        "folder, for example flight_list/flight_list_20260614.parquet.",
+        "folder, for example "
+        "flight_list/year=2026/dof=2026-06-14/flight_list_20260614.parquet.",
         "file name",
         "identity",
     ),
@@ -928,3 +929,20 @@ def as_csv(columns: Iterable[Column]) -> str:
     for c in columns:
         writer.writerow([c.name, c.dtype, c.unit, c.description])
     return out.getvalue()
+
+
+#: The partition column that is only in the folder names of the daily files
+#: (``<table>/year=YYYY/dof=YYYY-MM-DD/``), never inside a file. ``dof``, the
+#: other partition column, is also a column of every file.
+YEAR_PARTITION = Column(
+    "year",
+    "int",
+    "",
+    "Year of the date of flight (dof), taken from the folder year=YYYY that holds "
+    "the file. It is not stored inside the file.",
+    "folder name",
+    "identity",
+)
+
+#: The partition columns of the daily files, in the order of their folders.
+PARTITION_COLUMNS = ("year", "dof")

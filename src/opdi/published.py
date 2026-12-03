@@ -1,16 +1,19 @@
 """Read the published OPDI files.
 
 OPDI publishes two Parquet files per day (see :mod:`opdi.output.schema` for
-every column):
+every column), each in the folder of its day, partitioned by year and date
+of flight (``year=YYYY/dof=YYYY-MM-DD/``, the Hive layout DuckDB, pyarrow and
+Trino read):
 
-* ``flight_list/flight_list_YYYYMMDD.parquet``: one row per flight whose
-  track started that day. A track is the series of position reports of one
+* ``flight_list/year=YYYY/dof=YYYY-MM-DD/flight_list_YYYYMMDD.parquet``: one
+  row per flight whose track started that day. A track is the series of position reports of one
   aircraft under one call sign; one that lands and, after a stop on the
   ground, takes off again holds several flights, named ``<track>-L1``,
   ``<track>-L2``, ... They all have the day of their track, also a flight
   that started after midnight.
-* ``flight_events/flight_events_YYYYMMDD.parquet``: one row per event of those
-  flights, with the event's measurements and its flight's columns.
+* ``flight_events/year=YYYY/dof=YYYY-MM-DD/flight_events_YYYYMMDD.parquet``:
+  one row per event of those flights, with the event's measurements and its
+  flight's columns.
 
 This module reads them into pandas tables and gives back the separate flight
 list, events and measurements tables in the layout of release v0.0.2
@@ -99,7 +102,7 @@ def file_url(table: str, day: date, base: Optional[str] = None) -> str:
     """
     if table not in TABLES:
         raise ValueError(f"table must be one of {TABLES}, not {table!r}")
-    return f"{base_url(base)}{table}/{table}_{day:%Y%m%d}.parquet"
+    return f"{base_url(base)}{table}/year={day:%Y}/dof={day:%Y-%m-%d}/{table}_{day:%Y%m%d}.parquet"
 
 
 def _days(start: date, end: Optional[date]) -> List[date]:
@@ -305,7 +308,7 @@ def _sql_text(text: str) -> str:
 
 def _duckdb_files(table: str, base, start, end) -> str:
     if start is None:
-        return _sql_text(_duckdb_address(f"{base_url(base)}{table}/*.parquet"))
+        return _sql_text(_duckdb_address(f"{base_url(base)}{table}/*/*/*.parquet"))
     files = [_duckdb_address(file_url(table, d, base)) for d in _days(start, end)]
     return "[" + ", ".join(_sql_text(f) for f in files) + "]"
 
@@ -345,7 +348,10 @@ def duckdb_views(
 
     The views have the same names as the Trino tables and views:
 
-    * ``flight_list`` and ``flight_events``: the files as published.
+    * ``flight_list`` and ``flight_events``: the files as published, with
+      the partition columns ``year`` and ``dof`` from their folders (``dof``
+      is also in each file, with the same value), so a filter on either
+      reads only the files of the days asked for.
     * ``flight_index``: the monthly flight index, which tells which daily
       file holds a flight. Left out when a local folder has no index.
     * ``flight_list_v0``, ``events`` and ``measurements``: the separate

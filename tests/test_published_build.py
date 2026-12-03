@@ -206,8 +206,16 @@ def layout(tmp_path):
 
 
 def test_layout_paths(layout):
-    assert layout.flight_list(DAY).endswith("/flight_list/flight_list_20260614.parquet")
-    assert layout.flight_events(DAY).endswith("/flight_events/flight_events_20260614.parquet")
+    assert layout.flight_list(DAY).endswith(
+        "/flight_list/year=2026/dof=2026-06-14/flight_list_20260614.parquet"
+    )
+    assert layout.flight_events(DAY).endswith(
+        "/flight_events/year=2026/dof=2026-06-14/flight_events_20260614.parquet"
+    )
+    assert layout.legacy_flight_list(DAY).endswith("/flight_list/flight_list_20260614.parquet")
+    assert layout.legacy_flight_events(DAY).endswith(
+        "/flight_events/flight_events_20260614.parquet"
+    )
     assert layout.flight_index(DAY).endswith("/index/flight_index_202606.parquet")
     assert layout.catalogue.endswith("/catalogue.parquet")
 
@@ -222,8 +230,8 @@ def test_publish_day_writes_one_file_per_table_and_no_temporary_files(spark, tab
     assert counts["events"] == 5
     assert _parquet_files(layout.root) == [
         "catalogue.parquet",
-        "flight_events/flight_events_20260614.parquet",
-        "flight_list/flight_list_20260614.parquet",
+        "flight_events/year=2026/dof=2026-06-14/flight_events_20260614.parquet",
+        "flight_list/year=2026/dof=2026-06-14/flight_list_20260614.parquet",
         "index/flight_index_202606.parquet",
     ]
     assert not [p for p in Path(layout.root).rglob("*.tmp*")]
@@ -266,7 +274,22 @@ def test_republishing_replaces_the_day_exactly_once(spark, tables, layout):
     ids = [r["flight_id"] for r in index.collect()]
     assert sorted(ids) == ["trk_1", "trk_2", "trk_3"]
     files = {r["flight_id"]: r["file"] for r in index.collect()}
-    assert files["trk_3"] == "flight_list/flight_list_20260615.parquet"
+    assert files["trk_3"] == "flight_list/year=2026/dof=2026-06-15/flight_list_20260615.parquet"
+
+
+def test_a_new_year_day_goes_to_its_own_year_and_month(spark, layout):
+    from opdi.output.published import _month_files
+
+    eve, new_year = dt.date(2025, 12, 31), dt.date(2026, 1, 1)
+    assert "/flight_list/year=2025/dof=2025-12-31/" in layout.flight_list(eve)
+    assert "/flight_list/year=2026/dof=2026-01-01/" in layout.flight_list(new_year)
+    for day in (eve, new_year):
+        Path(layout.flight_list(day)).parent.mkdir(parents=True)
+        Path(layout.flight_list(day)).write_bytes(b"")
+    files = _month_files(spark, layout, dt.date(2025, 12, 1))
+    assert [f.rsplit("/", 3)[1:] for f in files] == [
+        ["year=2025", "dof=2025-12-31", "flight_list_20251231.parquet"]
+    ]
 
 
 def test_a_day_without_flights_still_writes_both_files(spark, tables, layout):
@@ -517,7 +540,9 @@ def test_the_flights_of_a_track_are_published_in_the_day_of_their_track(spark, t
     index = {r["flight_id"]: r for r in pq.read_table(layout.flight_index(DAY)).to_pylist()}
     assert sorted(index) == ["trk_a-L1", "trk_a-L2", "trk_b"]
     assert index["trk_a-L2"]["dof"] == DAY
-    assert index["trk_a-L2"]["file"] == f"flight_list/flight_list_{DAY:%Y%m%d}.parquet"
+    assert index["trk_a-L2"]["file"] == (
+        f"flight_list/year={DAY:%Y}/dof={DAY:%Y-%m-%d}/flight_list_{DAY:%Y%m%d}.parquet"
+    )
 
 
 # --- event ids from the flight, rounded values ---------------------------------

@@ -72,8 +72,8 @@ def test_each_month_gets_its_own_index_and_a_quiet_flight_is_kept(spark, tmp_pat
     jun_index = pq.read_table(layout.flight_index(JUNE)).to_pylist()
     jul_index = pq.read_table(layout.flight_index(JULY)).to_pylist()
     assert {r["flight_id"]: r["file"] for r in jun_index} == {
-        "trk_jun": "flight_list/flight_list_20260630.parquet",
-        "trk_quiet": "flight_list/flight_list_20260630.parquet",
+        "trk_jun": "flight_list/year=2026/dof=2026-06-30/flight_list_20260630.parquet",
+        "trk_quiet": "flight_list/year=2026/dof=2026-06-30/flight_list_20260630.parquet",
     }
     assert {r["flight_id"] for r in jul_index} == {"trk_jul"}
 

@@ -40,7 +40,10 @@ def test_the_base_url_is_one_setting(monkeypatch):
 
 def test_file_url():
     url = published.file_url("flight_events", DAY, base="https://x.org/v2.0.0/")
-    assert url == "https://x.org/v2.0.0/flight_events/flight_events_20260614.parquet"
+    assert url == (
+        "https://x.org/v2.0.0/flight_events/year=2026/dof=2026-06-14/"
+        "flight_events_20260614.parquet"
+    )
     with pytest.raises(ValueError, match="flight_list"):
         published.file_url("events", DAY)
 
@@ -223,7 +226,7 @@ def test_without_an_index_folder_the_flight_index_view_is_left_out(tmp_path, bas
 def test_duckdb_views_over_a_folder_use_a_wildcard(base):
     duckdb = pytest.importorskip("duckdb")
     sql = published.duckdb_views(base=base)
-    assert "flight_list/*.parquet" in sql
+    assert "flight_list/*/*/*.parquet" in sql
     con = duckdb.connect()
     con.execute(sql)
     assert con.execute("select count(*) from flight_list").fetchone()[0] == 3
@@ -248,3 +251,18 @@ def test_duckdb_views_over_a_folder_whose_name_has_a_quote(tmp_path, base):
     con.execute(published.duckdb_views(base=f"file://{folder}/"))
     assert con.execute("select count(*) from flight_list").fetchone()[0] == 3
     assert con.execute("select count(*) from flight_index").fetchone()[0] == 3
+
+
+@pytest.mark.parametrize("dated", [True, False])
+def test_duckdb_views_expose_year_and_dof_once(base, dated):
+    duckdb = pytest.importorskip("duckdb")
+    con = duckdb.connect()
+    dates = {"start": DAY, "end": NEXT} if dated else {}
+    con.execute(published.duckdb_views(base=base, **dates))
+    for view in ("flight_list", "flight_events"):
+        cols = [d[0] for d in con.execute(f"select * from {view}").description]
+        assert cols.count("year") == 1 and cols.count("dof") == 1
+        assert con.execute(f"select distinct year from {view}").fetchall() == [(2026,)]
+    query = "select count(*) from flight_events where dof = DATE '2026-06-14'"
+    n = con.execute(query).fetchone()[0]
+    assert n == len(published.read_flight_events(DAY, base=base))

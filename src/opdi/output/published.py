@@ -1,15 +1,17 @@
 """Publishing one day of OPDI data.
 
-For each day, this step writes two files into the published folder:
+For each day, this step writes two files into the published folder, each in
+the folder of its day, partitioned by year and date of flight the way Hive,
+DuckDB, pyarrow and Trino read it (``year=YYYY/dof=YYYY-MM-DD/``):
 
-* ``flight_list/flight_list_YYYYMMDD.parquet``: one row per flight whose track
-  started that day. A track that lands and, after a stop on the ground, takes
-  off again holds several flights (:mod:`opdi.pipeline.flight_legs`). They
+* ``flight_list/year=YYYY/dof=YYYY-MM-DD/flight_list_YYYYMMDD.parquet``: one row
+  per flight whose track started that day. A track that lands and, after a
+  stop on the ground, takes off again holds several flights (:mod:`opdi.pipeline.flight_legs`). They
   all have the day of their track, also a flight that started after
   midnight, so the flights of one track are always in one file.
-* ``flight_events/flight_events_YYYYMMDD.parquet``: one row per event of those
-  flights. Each row carries the event's measurements as columns and the columns
-  of its flight. A flight keeps all its events in the file of the day it
+* ``flight_events/year=YYYY/dof=YYYY-MM-DD/flight_events_YYYYMMDD.parquet``: one
+  row per event of those flights. Each row carries the event's measurements
+  as columns and the columns of its flight. A flight keeps all its events in the file of the day it
   started, also the events that happen after midnight. An event is stored
   under the day of its track, and the file of a day looks for the flights of
   its events in the flight lists of that day and of the days before and after
@@ -47,7 +49,10 @@ What the values look like:
 
 How the files are written, so that readers can find rows quickly:
 
-* Each file is a single Parquet file compressed with zstd at level 9.
+* Each file is a single Parquet file compressed with zstd at level 9. It
+  keeps its ``dof`` column, so a file read on its own still has its date; a
+  reader of the folders gets ``dof`` from the folder name too, with the same
+  value, and ``year`` from the folder name only.
 * Rows are sorted: the flight list by departure airport and first-seen time,
   the events by flight and time. Each row group (a block of rows that a reader
   can skip as a whole) holds about 100,000 rows, and its minimum and maximum
@@ -73,6 +78,7 @@ How the files are written, so that readers can find rows quickly:
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import uuid
 from dataclasses import dataclass
@@ -142,6 +148,20 @@ def _ddl(columns: Iterable[Column]) -> str:
     return ", ".join(f"`{c.name}` {c.dtype}" for c in columns)
 
 
+#: The two daily tables, each a folder of the published folder.
+PUBLISHED_TABLES = ("flight_list", "flight_events")
+
+
+def partition_folder(day: dt.date) -> str:
+    """The partition folders of ``day``, ``year=YYYY/dof=YYYY-MM-DD``."""
+    return f"year={day:%Y}/dof={day:%Y-%m-%d}"
+
+
+def file_name(table: str, day: dt.date) -> str:
+    """Name of ``table``'s file of ``day``, ``<table>_YYYYMMDD.parquet``."""
+    return f"{table}_{day:%Y%m%d}.parquet"
+
+
 @dataclass(frozen=True)
 class PublishedLayout:
     """Where the published files of a release are.
@@ -158,13 +178,25 @@ class PublishedLayout:
         """The published folder beside the pipeline's working tables."""
         return cls(f"{storage.base_path.rstrip('/')}/published")
 
+    def day_folder(self, table: str, day: dt.date) -> str:
+        """Folder of ``table``'s file of ``day``: ``<root>/<table>/year=YYYY/dof=YYYY-MM-DD``."""
+        return f"{self.root}/{table}/{partition_folder(day)}"
+
     def flight_list(self, day: dt.date) -> str:
         """Path of the flight list file of ``day``."""
-        return f"{self.root}/flight_list/flight_list_{day:%Y%m%d}.parquet"
+        return f"{self.day_folder('flight_list', day)}/{file_name('flight_list', day)}"
 
     def flight_events(self, day: dt.date) -> str:
         """Path of the flight events file of ``day``."""
-        return f"{self.root}/flight_events/flight_events_{day:%Y%m%d}.parquet"
+        return f"{self.day_folder('flight_events', day)}/{file_name('flight_events', day)}"
+
+    def legacy_flight_list(self, day: dt.date) -> str:
+        """Where the flight list file of ``day`` was before the partition folders."""
+        return f"{self.root}/flight_list/{file_name('flight_list', day)}"
+
+    def legacy_flight_events(self, day: dt.date) -> str:
+        """Where the flight events file of ``day`` was before the partition folders."""
+        return f"{self.root}/flight_events/{file_name('flight_events', day)}"
 
     def flight_index(self, month: dt.date) -> str:
         """Path of the flight index of the month that contains ``month``."""
@@ -710,18 +742,28 @@ def clear_lock(spark: SparkSession, layout: PublishedLayout) -> bool:
 
 
 def _month_files(spark: SparkSession, layout: PublishedLayout, month: dt.date) -> list:
-    folder = f"{layout.root}/flight_list"
-    fs, p = _fs(spark, folder)
+    """The flight list files of the month that contains ``month``."""
+    year = f"{layout.root}/flight_list/year={month:%Y}"
+    fs, p = _fs(spark, year)
     if not fs.exists(p):
         return []
-    prefix = f"flight_list_{month:%Y%m}"
-    return sorted(
-        f"{folder}/{s.getPath().getName()}"
-        for s in fs.listStatus(p)
-        if s.isFile()
-        and s.getPath().getName().startswith(prefix)
-        and s.getPath().getName().endswith(".parquet")
-    )
+    prefix = f"dof={month:%Y-%m}-"
+    found = []
+    for day in fs.listStatus(p):
+        if not (day.isDirectory() and day.getPath().getName().startswith(prefix)):
+            continue
+        folder = f"{year}/{day.getPath().getName()}"
+        found.extend(
+            f"{folder}/{s.getPath().getName()}"
+            for s in fs.listStatus(day.getPath())
+            if s.isFile() and s.getPath().getName().endswith(".parquet")
+        )
+    return sorted(found)
+
+
+#: The part of a flight list file's path that the index stores: the path
+#: relative to the published folder.
+_INDEX_FILE_PATTERN = r"(flight_list/year=[0-9]{4}/dof=[0-9]{4}-[0-9]{2}-[0-9]{2}/[^/]+)$"
 
 
 def update_index(spark: SparkSession, layout: PublishedLayout, month: dt.date) -> int:
@@ -743,7 +785,7 @@ def update_index(spark: SparkSession, layout: PublishedLayout, month: dt.date) -
     if files:
         index = spark.read.parquet(*files).select(
             *names,
-            F.concat(F.lit("flight_list/"), F.col("_metadata.file_name")).alias("file"),
+            F.regexp_extract(F.col("_metadata.file_path"), _INDEX_FILE_PATTERN, 1).alias("file"),
         )
     else:
         index = spark.createDataFrame([], _ddl(FLIGHT_INDEX))
@@ -795,6 +837,121 @@ def update_catalogue(
         old = spark.read.parquet(layout.catalogue).filter(F.col("day") != F.lit(day))
         new = old.select(*[c.name for c in CATALOGUE]).unionByName(new)
     write_single_file(new, layout.catalogue, sort_by=("day",), tmp_root=layout.tmp)
+
+
+# --- moving to the partitioned layout -------------------------------------------
+
+
+def _legacy_days(files: _Files, layout: PublishedLayout, table: str) -> list:
+    """The days that still have a file of ``table`` in the flat layout."""
+    pattern = re.compile(rf"^{table}_(\d{{8}})\.parquet$")
+    days = []
+    for name in files.list_names(f"{layout.root}/{table}"):
+        match = pattern.match(name)
+        if match:
+            days.append(dt.datetime.strptime(match.group(1), "%Y%m%d").date())
+    return days
+
+
+def _stale_index_months(spark, files: _Files, layout: PublishedLayout) -> set:
+    """The months whose index has a ``file`` that is not in the partition folders."""
+    pattern = re.compile(r"^flight_index_(\d{6})\.parquet$")
+    stale = set()
+    for name in files.list_names(f"{layout.root}/index"):
+        match = pattern.match(name)
+        if not match:
+            continue
+        month = dt.datetime.strptime(match.group(1), "%Y%m").date()
+        index = spark.read.parquet(layout.flight_index(month))
+        if index.filter(~F.col("file").rlike(_INDEX_FILE_PATTERN)).limit(1).count():
+            stale.add(month)
+    return stale
+
+
+def migrate_to_hive(spark: SparkSession, layout: PublishedLayout, dry_run: bool = False) -> Dict:
+    """Move the files of the flat layout into the partition folders.
+
+    Before the partition folders, a day's files were
+    ``<table>/<table>_YYYYMMDD.parquet``. Each such file of the flight list
+    and the flight events is moved, under the same name, to
+    ``<table>/year=YYYY/dof=YYYY-MM-DD/``; its content is not read or
+    rewritten. The monthly index of every month that had a file moved is
+    then rebuilt, so that its ``file`` column holds the new paths.
+
+    Running it again is safe. When a file is already at its new place and
+    gone from the old one, there is nothing to do. When it is at both (a move
+    that stopped part way, as a move on S3 is a copy and then a delete), the
+    old one is removed if both have the same size; otherwise it stops and
+    names the two files, so that someone can look at them. An index whose
+    paths are still flat is rebuilt too, also when no file moves in this
+    run (a run that stopped after its moves and before the indexes).
+
+    The publish lock is held while files move, so a publish never runs at
+    the same time. A dry run takes no lock, moves nothing and reports what
+    would move.
+
+    Args:
+        spark: The Spark session.
+        layout: Where the published files are.
+        dry_run: Only report what would be moved.
+
+    Returns:
+        ``moved`` (files moved, or that would be), ``skipped`` (files already
+        at their new place, whose old copy was removed), ``months`` (the
+        months whose index was rebuilt, as ``YYYY-MM``) and ``left`` (files
+        still in the flat layout afterwards).
+
+    Raises:
+        RuntimeError: If a file is in both places with different sizes.
+        PublishLockedError: If a publish holds the lock.
+    """
+    files = _Files(spark)
+    if dry_run:
+        return _migrate(spark, files, layout, dry_run=True)
+    with PublishLock(spark, layout):
+        return _migrate(spark, files, layout, dry_run=False)
+
+
+def _migrate(spark, files: _Files, layout: PublishedLayout, dry_run: bool) -> Dict:
+    moved, skipped, months = 0, 0, set()
+    for table in PUBLISHED_TABLES:
+        table_moved = 0
+        for day in _legacy_days(files, layout, table):
+            source = getattr(layout, f"legacy_{table}")(day)
+            target = getattr(layout, table)(day)
+            if files.exists(target):
+                if _size(spark, source) != _size(spark, target):
+                    raise RuntimeError(
+                        f"{source} is also at its new place {target}, with a different size: "
+                        "check which one is right, remove the other and run the migration again."
+                    )
+                if not dry_run:
+                    files.delete(source)
+                skipped += 1
+            else:
+                if not dry_run:
+                    files.rename(source, target)
+                table_moved += 1
+            months.add(day.replace(day=1))
+        moved += table_moved
+        print(f"  {table}: {table_moved} file(s) {'to move' if dry_run else 'moved'}")
+    rebuilt = []
+    if not dry_run:
+        # Also the indexes a run that stopped after its moves left with flat paths.
+        rebuilt = sorted(months | _stale_index_months(spark, files, layout))
+        for month in rebuilt:
+            update_index(spark, layout, month)
+            print(f"  index of {month:%Y-%m} rebuilt")
+    left = []
+    if not dry_run:
+        for t in PUBLISHED_TABLES:
+            left += [getattr(layout, f"legacy_{t}")(d) for d in _legacy_days(files, layout, t)]
+    return {
+        "moved": moved,
+        "skipped": skipped,
+        "months": [f"{m:%Y-%m}" for m in rebuilt],
+        "left": left,
+    }
 
 
 # --- one day ----------------------------------------------------------------
@@ -920,6 +1077,8 @@ def publish_day(
             run), if a published file with rows would be replaced by an empty
             one and ``allow_empty`` is not set, or if the session's time zone
             is not UTC.
+            A day whose files are still in the flat layout of before the
+            partition folders is refused too (see :func:`migrate_to_hive`).
         PublishLockedError: If another publish into the same release holds the
             lock, or a stopped one left it (see :class:`PublishLock`).
     """
@@ -957,6 +1116,19 @@ def _publish_day(
     values_rounded=True,
 ) -> Dict:
     files = _Files(spark)
+    legacy = [
+        getattr(layout, f"legacy_{t}")(day)
+        for t in PUBLISHED_TABLES
+        if files.exists(getattr(layout, f"legacy_{t}")(day))
+    ]
+    if legacy:
+        # Publishing beside it would leave the day in two places, and the
+        # check against an empty file below would not see the file it protects.
+        raise ValueError(
+            f"{day} is still published in the flat layout ({', '.join(legacy)}). Move the "
+            "published files into the partition folders first, with: "
+            f"python -m opdi.orchestration migrate-hive"
+        )
     flight_rows = _with_flight_rows(
         storage, _day_rows(storage, FLIGHT_LIST_TABLE, "DOF", day, day), day, day
     )

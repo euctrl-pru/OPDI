@@ -37,7 +37,9 @@ from opdi.output.schema import (
     MEASUREMENT_COLUMNS,
     MEASUREMENT_SUFFIX,
     MEASUREMENT_VERSION,
+    PARTITION_COLUMNS,
     RELEASE,
+    YEAR_PARTITION,
     Column,
 )
 
@@ -69,6 +71,7 @@ _TRINO_TYPES = {
     "timestamp": "timestamp",
     "boolean": "boolean",
     "bigint": "bigint",
+    "int": "integer",
     "array<string>": "array(varchar)",
 }
 
@@ -91,6 +94,26 @@ _TABLES = (
         "file per month.",
     ),
 )
+
+
+#: The tables of one file per day, partitioned by year and date of flight.
+_DAILY_TABLES = ("flight_list", "flight_events")
+
+
+def _trino_columns(table: str, columns: Iterable[Column]) -> List[Column]:
+    """The columns of ``table`` in its Trino definition.
+
+    The daily tables end with their partition columns, ``year`` then
+    ``dof``, as the Hive connector requires; ``dof`` moves there from its
+    place in the file.
+    """
+    columns = list(columns)
+    if table not in _DAILY_TABLES:
+        return columns
+    by_name = {c.name: c for c in columns}
+    by_name["year"] = YEAR_PARTITION
+    rest = [c for c in columns if c.name not in PARTITION_COLUMNS]
+    return rest + [by_name[name] for name in PARTITION_COLUMNS]
 
 
 #: Most characters of a comment that the Hive metastore behind Trino keeps.
@@ -144,8 +167,11 @@ def trino_tables(
     """Trino statements that define the published tables.
 
     One external table for each of the folders ``flight_list``,
-    ``flight_events`` and ``index``. Trino reads every Parquet file in the
-    folder, so a newly published day is visible at once. The catalogue has
+    ``flight_events`` and ``index``. The two daily tables are partitioned by
+    ``year`` and ``dof``, the folders ``year=YYYY/dof=YYYY-MM-DD`` of their
+    files: a newly published day is visible once its partition is added with
+    ``CALL system.sync_partition_metadata('<schema>', '<table>', 'ADD')``.
+    The index is not partitioned; a new index file is visible at once. The catalogue has
     no table: it is a single file at the top of the published folder, and a
     Trino table needs a folder of its own. Read it with DuckDB, pandas or
     Spark (``published/catalogue.parquet``).
@@ -164,6 +190,7 @@ def trino_tables(
     parts = [_trino_header(catalog, schema) + f"-- Location of the published files: {location}\n"]
     for table, columns, comment in _TABLES:
         folder = "index" if table == "flight_index" else table
+        columns = _trino_columns(table, columns)
         width = max(len(c.name) for c in columns)
         lines = [
             f"    {c.name.ljust(width)} {_TRINO_TYPES[c.dtype]} "
@@ -177,7 +204,14 @@ def trino_tables(
             + f"COMMENT {_quote(short_comment(comment))}\n"
             + "WITH (\n"
             + f"    external_location = {_quote(f'{location}/{folder}')},\n"
-            + "    format = 'PARQUET'\n"
+            + "    format = 'PARQUET'"
+            + (
+                ",\n    partitioned_by = ARRAY["
+                + ", ".join(_quote(n) for n in PARTITION_COLUMNS)
+                + "]\n"
+                if table in _DAILY_TABLES
+                else "\n"
+            )
             + ");\n"
         )
     return "\n".join(parts)
@@ -203,7 +237,7 @@ def comment_statements(
         name = f"{catalog}.{schema}.{table}"
         text = short_comment(table_comment)
         out.append((table, None, text, f"COMMENT ON TABLE {name} IS {_quote(text)};"))
-        for c in columns:
+        for c in _trino_columns(table, columns):
             text = short_comment(c.description)
             out.append(
                 (table, c.name, text, f"COMMENT ON COLUMN {name}.{c.name} IS {_quote(text)};")
@@ -310,6 +344,15 @@ def trino_views(catalog: str = DEFAULT_CATALOG, schema: str = DEFAULT_SCHEMA) ->
     )
 
 
+#: Options of ``read_parquet`` for the daily files: the partition columns
+#: ``year`` and ``dof`` come from the folders ``year=YYYY/dof=YYYY-MM-DD``,
+#: with their types given rather than guessed.
+_HIVE = (
+    "union_by_name = true, hive_partitioning = true, "
+    "hive_types = {'year': INTEGER, 'dof': DATE}"
+)
+
+
 def duckdb_views_template() -> str:
     """DuckDB statements that define six views over published files.
 
@@ -343,12 +386,12 @@ def duckdb_views_template() -> str:
             "(opdi.output.schema). Do not edit.\n"
             "-- DuckDB views over the published OPDI files. opdi.published.duckdb_views()\n"
             f"-- replaces {FLIGHT_LIST_FILES} and {FLIGHT_EVENTS_FILES} with the files to read.\n",
-            "-- The flight list files.\n"
+            "-- The flight list files, with year and dof from their partition folders.\n"
             "CREATE OR REPLACE VIEW flight_list AS\n"
-            f"SELECT * FROM read_parquet({FLIGHT_LIST_FILES}, union_by_name = true);\n",
-            "-- The flight events files, as published.\n"
+            f"SELECT * FROM read_parquet({FLIGHT_LIST_FILES}, {_HIVE});\n",
+            "-- The flight events files, as published, with year and dof from their folders.\n"
             "CREATE OR REPLACE VIEW flight_events AS\n"
-            f"SELECT * FROM read_parquet({FLIGHT_EVENTS_FILES}, union_by_name = true);\n",
+            f"SELECT * FROM read_parquet({FLIGHT_EVENTS_FILES}, {_HIVE});\n",
             _V0_COMMENT + "-- Events in the layout of release v0.0.2.\n"
             f"CREATE OR REPLACE VIEW events AS\nSELECT\n{events}\n"
             "FROM flight_events;\n",

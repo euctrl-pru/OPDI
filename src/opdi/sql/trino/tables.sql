@@ -8,7 +8,6 @@ CREATE TABLE IF NOT EXISTS minio.opdi.flight_list (
     flight_id           varchar COMMENT 'Unique identifier of the flight. Usually it is the identifier of its track (the position reports of one aircraft under one call sign).',
     icao24              varchar COMMENT 'ICAO 24-bit address of the aircraft''s transponder, written as six hexadecimal characters.',
     flt_id              varchar COMMENT 'Call sign broadcast by the aircraft, for example DLH123.',
-    dof                 date COMMENT 'Date of the flight: the day on which its track was first seen. A day''s files hold the flights of that date.',
     adep                varchar COMMENT 'Departure airport, as its four-letter ICAO code. NULL when no departure airport could be identified, which includes every overflight.',
     ades                varchar COMMENT 'Destination airport, as its four-letter ICAO code. NULL when no destination airport could be identified, which includes every overflight.',
     adep_p              varchar COMMENT 'Other airports near the start of the track that the flight could have left from, as a comma-separated list of ICAO codes, nearest first.',
@@ -50,12 +49,15 @@ CREATE TABLE IF NOT EXISTS minio.opdi.flight_list (
     movement_dep        boolean COMMENT 'True when this row counts as a departure: the row names an airport, it is not a fragment counted on another row, and there is evidence that the aircraft flew (a detected runway time, an airport at the other end, or a crossing of one of the distance...',
     movement_arr        boolean COMMENT 'True when this row counts as an arrival: the row names an airport, it is not a fragment counted on another row, and there is evidence that the aircraft flew (a detected runway time, an airport at the other end, or a crossing of one of the distance...',
     version             varchar COMMENT 'Version of the method that built this flight row, for example v6.1.0. It changes only when that method changes.',
-    release             varchar COMMENT 'Name of the data release the row belongs to (v2.0.0). It is the same on every row of a release.'
+    release             varchar COMMENT 'Name of the data release the row belongs to (v2.0.0). It is the same on every row of a release.',
+    year                integer COMMENT 'Year of the date of flight (dof), taken from the folder year=YYYY that holds the file. It is not stored inside the file.',
+    dof                 date COMMENT 'Date of the flight: the day on which its track was first seen. A day''s files hold the flights of that date.'
 )
 COMMENT 'OPDI flight list, release v2.0.0: one row per flight, one file per day.'
 WITH (
     external_location = 's3a://eurocontrol/opdi/v2.0.0/published/flight_list',
-    format = 'PARQUET'
+    format = 'PARQUET',
+    partitioned_by = ARRAY['year', 'dof']
 );
 
 CREATE TABLE IF NOT EXISTS minio.opdi.flight_events (
@@ -80,7 +82,6 @@ CREATE TABLE IF NOT EXISTS minio.opdi.flight_events (
     pms_direct_to_distance_nm double COMMENT 'Distance from the aircraft to the merge point when it left the leg, in nautical miles (NM). It is set only on pms-leg-exit events and is NULL on every other event. Rounded to 3 decimals.',
     icao24                    varchar COMMENT 'ICAO 24-bit address of the aircraft''s transponder, written as six hexadecimal characters.',
     flt_id                    varchar COMMENT 'Call sign broadcast by the aircraft, for example DLH123.',
-    dof                       date COMMENT 'Date of the flight: the day on which its track was first seen. A day''s files hold the flights of that date.',
     adep                      varchar COMMENT 'Departure airport, as its four-letter ICAO code. NULL when no departure airport could be identified, which includes every overflight.',
     ades                      varchar COMMENT 'Destination airport, as its four-letter ICAO code. NULL when no destination airport could be identified, which includes every overflight.',
     adep_p                    varchar COMMENT 'Other airports near the start of the track that the flight could have left from, as a comma-separated list of ICAO codes, nearest first.',
@@ -122,12 +123,15 @@ CREATE TABLE IF NOT EXISTS minio.opdi.flight_events (
     movement_dep              boolean COMMENT 'True when this row counts as a departure: the row names an airport, it is not a fragment counted on another row, and there is evidence that the aircraft flew (a detected runway time, an airport at the other end, or a crossing of one of the distance...',
     movement_arr              boolean COMMENT 'True when this row counts as an arrival: the row names an airport, it is not a fragment counted on another row, and there is evidence that the aircraft flew (a detected runway time, an airport at the other end, or a crossing of one of the distance...',
     flight_version            varchar COMMENT 'Version of the method that built the flight''s row in the flight list (the version column of the flight list).',
-    release                   varchar COMMENT 'Name of the data release the row belongs to (v2.0.0). It is the same on every row of a release.'
+    release                   varchar COMMENT 'Name of the data release the row belongs to (v2.0.0). It is the same on every row of a release.',
+    year                      integer COMMENT 'Year of the date of flight (dof), taken from the folder year=YYYY that holds the file. It is not stored inside the file.',
+    dof                       date COMMENT 'Date of the flight: the day on which its track was first seen. A day''s files hold the flights of that date.'
 )
 COMMENT 'OPDI flight events, release v2.0.0: one row per event, with the event''s measurements and its flight''s columns, one file per day.'
 WITH (
     external_location = 's3a://eurocontrol/opdi/v2.0.0/published/flight_events',
-    format = 'PARQUET'
+    format = 'PARQUET',
+    partitioned_by = ARRAY['year', 'dof']
 );
 
 CREATE TABLE IF NOT EXISTS minio.opdi.flight_index (
@@ -139,7 +143,7 @@ CREATE TABLE IF NOT EXISTS minio.opdi.flight_index (
     first_seen timestamp COMMENT 'Time of the first position report of the flight received by the OpenSky Network.',
     last_seen  timestamp COMMENT 'Time of the last position report of the flight received by the OpenSky Network.',
     dof        date COMMENT 'Date of the flight: the day on which its track was first seen. A day''s files hold the flights of that date.',
-    file       varchar COMMENT 'Path of the flight list file that holds the flight, relative to the published folder, for example flight_list/flight_list_20260614.parquet.'
+    file       varchar COMMENT 'Path of the flight list file that holds the flight, relative to the published folder, for example flight_list/year=2026/dof=2026-06-14/flight_list_20260614.parquet.'
 )
 COMMENT 'OPDI flight index, release v2.0.0: which daily file holds each flight, one file per month.'
 WITH (

@@ -11,6 +11,7 @@ such unit and is meant to be called as a command::
     python -m opdi.orchestration prune --day 2026-06-14
     python -m opdi.orchestration prune --day 2026-06-14 --drop-published-working
     python -m opdi.orchestration clear-lock                       # after a stopped publish
+    python -m opdi.orchestration migrate-hive [--dry-run]         # published files -> year=/dof=
     python -m opdi.orchestration plan --start 2025-01-01 --end 2026-11-09
 
 Each command ends with exit code 0 when it succeeded and 1 when it failed.
@@ -1061,6 +1062,38 @@ def clear_publish_lock(warehouse: str | None = None, worldwide: bool = True) -> 
         spark.stop()
 
 
+# --- moving the published files into the partition folders ------------------------
+
+
+def migrate_hive(
+    warehouse: str | None = None, worldwide: bool = True, dry_run: bool = False
+) -> dict:
+    """Move the published files of the flat layout into the ``year=/dof=`` folders.
+
+    See :func:`opdi.output.published.migrate_to_hive`. Run it once per
+    warehouse, with no publish running; running it again is safe.
+    """
+    from opdi.output.published import PublishedLayout, migrate_to_hive
+    from opdi.utils.storage import StorageManager
+
+    config = make_config(warehouse, worldwide)
+    spark = _session(config, "OPDI migrate to partition folders", distributed=False)
+    try:
+        layout = PublishedLayout.for_storage(StorageManager(spark, config))
+        print(f"  {'dry run: ' if dry_run else ''}moving the published files in {layout.root}")
+        result = migrate_to_hive(spark, layout, dry_run=dry_run)
+        print(
+            f"  {result['moved']} file(s) {'to move' if dry_run else 'moved'}, "
+            f"{result['skipped']} already in place, indexes rebuilt: "
+            f"{', '.join(result['months']) or 'none'}"
+        )
+        for path in result["left"]:
+            print(f"  still in the flat layout: {path}")
+        return result
+    finally:
+        spark.stop()
+
+
 # --- command line --------------------------------------------------------------
 
 
@@ -1183,6 +1216,15 @@ def _parser() -> argparse.ArgumentParser:
         help="Remove the publish lock left by a publish that stopped.",
     )
 
+    migrate = sub.add_parser(
+        "migrate-hive",
+        parents=[common],
+        help="Move the published files into the year=/dof= partition folders (once).",
+    )
+    migrate.add_argument(
+        "--dry-run", action="store_true", help="Only print what would be moved."
+    )
+
     prune = sub.add_parser("prune", parents=[common], help="Remove old internal day folders.")
     prune.add_argument("--day", type=_day, required=True)
     prune.add_argument("--keep-days", type=int, default=DEFAULT_KEEP_DAYS)
@@ -1246,6 +1288,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "clear-lock":
             clear_publish_lock(args.warehouse, args.worldwide)
             return 0
+        if args.command == "migrate-hive":
+            result = migrate_hive(args.warehouse, args.worldwide, args.dry_run)
+            return 1 if result["left"] else 0
         if args.command == "prune":
             prune_internal(
                 args.day,

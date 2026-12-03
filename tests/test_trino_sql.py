@@ -133,3 +133,31 @@ def test_a_table_missing_on_the_instance_is_reported_once():
     todo, missing = changed_statements(current)
     assert todo == []
     assert missing == ["flight_index"]
+
+
+def _block(table):
+    text = render.trino_tables()
+    block = text[text.index(f"minio.opdi.{table} (") :]
+    return block[: block.index(";")]
+
+
+@pytest.mark.parametrize("table", ["flight_list", "flight_events"])
+def test_daily_tables_are_partitioned_by_year_and_dof(table):
+    block = _block(table)
+    assert "partitioned_by = ARRAY['year', 'dof']" in block
+    columns = [line.split()[0] for line in block.split(")\nCOMMENT")[0].splitlines()[1:]]
+    assert columns[-2:] == ["year", "dof"]
+    assert columns.count("dof") == 1
+    import re
+
+    assert re.search(r"^ +year +integer COMMENT ", block, re.M)
+    assert re.search(r"^ +dof +date COMMENT ", block, re.M)
+
+
+def test_the_index_is_not_partitioned():
+    assert "partitioned_by" not in _block("flight_index")
+
+
+def test_the_year_column_has_a_comment_statement():
+    names = {(t, c) for t, c, _, _ in render.comment_statements()}
+    assert ("flight_list", "year") in names and ("flight_events", "year") in names
