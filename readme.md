@@ -421,6 +421,34 @@ Every command prints the warehouse, the release root and the coverage when it
 starts. In the `local` environment the tables are Iceberg tables in a local
 catalog (or plain Parquet folders when `spark.enable_iceberg` is off).
 
+### The public copy
+
+The last six months of the published files are also copied into the public
+bucket `eurocontrol-public`, which OpenSky shows in a file browser:
+
+```
+s3://eurocontrol-public/opdi/v2.0.0/
+├── flight_list/year=YYYY/dof=YYYY-MM-DD/flight_list_YYYYMMDD.parquet
+├── flight_events/year=YYYY/dof=YYYY-MM-DD/flight_events_YYYYMMDD.parquet
+├── index/flight_index_YYYYMM.parquet   # only the rows of the days there
+└── catalogue.parquet                   # only the days there
+```
+
+```bash
+python -m opdi.orchestration publish-public --warehouse s3a://eurocontrol/opdi --dry-run
+python -m opdi.orchestration publish-public --warehouse s3a://eurocontrol/opdi [--day 2026-12-03] [--months 6]
+```
+
+Each run checks the whole window (six calendar months up to `--day`, today by
+default): it copies the files that are missing or whose size changed (a day
+published again), removes from the public copy the days that left the window,
+and writes the catalogue and indexes of the days that are there. The published
+folder is only read. Files that are missing are skipped and reported; a day is
+listed only when both its files are there. It starts no Spark session and reads
+the S3 keys from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`; the key must
+read the warehouse and write `eurocontrol-public`. The Airflow DAG
+`opdi-public-copy` runs it every day and after each successful publish.
+
 ## Coverage: worldwide or Europe
 
 The pipeline processes the whole world by default. `--europe` on the command
