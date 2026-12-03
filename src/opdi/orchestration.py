@@ -12,6 +12,7 @@ such unit and is meant to be called as a command::
     python -m opdi.orchestration prune --day 2026-06-14 --drop-published-working
     python -m opdi.orchestration clear-lock                       # after a stopped publish
     python -m opdi.orchestration migrate-hive [--dry-run]         # published files -> year=/dof=
+    python -m opdi.orchestration publish-public [--dry-run]       # last months -> public bucket
     python -m opdi.orchestration plan --start 2025-01-01 --end 2026-11-09
 
 Each command ends with exit code 0 when it succeeded and 1 when it failed.
@@ -46,7 +47,7 @@ import shutil
 import sys
 import time
 import traceback
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Sequence
 
 #: The steps of one day, in the order they run.
@@ -1094,6 +1095,59 @@ def migrate_hive(
         spark.stop()
 
 
+# --- the public copy of the last months --------------------------------------------
+
+#: Bucket and folder of the public copy; the release is added (``.../v2.0.0``).
+PUBLIC_TARGET = "eurocontrol-public/opdi"
+
+
+def _no_scheme(path: str) -> str:
+    """``path`` without ``s3a://``, ``s3://`` or ``file://``, as pyarrow names it."""
+    return path.split("://", 1)[1] if "://" in path else path
+
+
+def _public_filesystem(config):
+    """The S3 file system of the warehouse, with the keys of the environment."""
+    from opdi.output.public import s3_filesystem
+
+    return s3_filesystem(config.spark.s3_endpoint)
+
+
+def publish_public(
+    warehouse: str | None = None,
+    worldwide: bool = True,
+    day: date | None = None,
+    months: int = 6,
+    dry_run: bool = False,
+    target: str | None = None,
+) -> dict:
+    """Bring the public copy of the last ``months`` months up to date.
+
+    See :func:`opdi.output.public.copy_to_public`. The published folder of
+    the warehouse is only read. Starts no Spark session.
+
+    Args:
+        warehouse: The warehouse whose published files are copied.
+        worldwide: Coverage of the warehouse.
+        day: Day of the run, the end of the window; default today (UTC).
+        months: Months kept in the public copy.
+        dry_run: Only report what would change.
+        target: Folder of the public copy, without scheme; default
+            ``eurocontrol-public/opdi/<release>``.
+    """
+    from opdi.output.public import copy_to_public
+    from opdi.output.schema import RELEASE
+
+    config = make_config(warehouse, worldwide)
+    source = f"{_no_scheme(config.project.release_root).rstrip('/')}/published"
+    target = _no_scheme(target) if target else f"{PUBLIC_TARGET}/{RELEASE}"
+    day = day or datetime.now(timezone.utc).date()
+    print(f"  public copy{' (dry run)' if dry_run else ''}: {source} -> {target}, day {day}")
+    return copy_to_public(
+        _public_filesystem(config), source, target, day, months=months, dry_run=dry_run
+    )
+
+
 # --- command line --------------------------------------------------------------
 
 
@@ -1225,6 +1279,16 @@ def _parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="Only print what would be moved."
     )
 
+    public = sub.add_parser(
+        "publish-public",
+        parents=[common],
+        help="Copy the last months of published files into the public bucket.",
+    )
+    public.add_argument("--day", type=_day, default=None, help="End of the window (default today).")
+    public.add_argument("--months", type=int, default=6, help="Months kept (default 6).")
+    public.add_argument("--target", default=None, help="Folder of the public copy.")
+    public.add_argument("--dry-run", action="store_true", help="Only print what would change.")
+
     prune = sub.add_parser("prune", parents=[common], help="Remove old internal day folders.")
     prune.add_argument("--day", type=_day, required=True)
     prune.add_argument("--keep-days", type=int, default=DEFAULT_KEEP_DAYS)
@@ -1291,6 +1355,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "migrate-hive":
             result = migrate_hive(args.warehouse, args.worldwide, args.dry_run)
             return 1 if result["left"] else 0
+        if args.command == "publish-public":
+            result = publish_public(
+                args.warehouse, args.worldwide, args.day, args.months, args.dry_run, args.target
+            )
+            return 1 if result["errors"] else 0
         if args.command == "prune":
             prune_internal(
                 args.day,
