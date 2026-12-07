@@ -142,6 +142,29 @@ def test_step_01_is_never_skipped_on_its_mark_alone(spark, warehouse):
     assert ran == [("01", D)]
 
 
+def test_step_01_skips_a_day_whose_later_steps_are_all_finished(spark, warehouse, capsys):
+    # A built day whose reports were pruned: step 01 must not fetch them again.
+    wh, ran = warehouse
+    _mark(spark, wh, *o.DAY_STEPS)
+    assert o.run_unit("01", D, warehouse=wh) == 0
+    assert ran == []
+    assert "already finished" in capsys.readouterr().out
+
+
+def test_step_01_runs_while_a_later_step_of_the_day_is_unfinished(spark, warehouse):
+    wh, ran = warehouse
+    _mark(spark, wh, *[s for s in o.DAY_STEPS if s != "09"])
+    assert o.run_unit("01", D, warehouse=wh) == 0
+    assert ran == [("01", D)]
+
+
+def test_step_01_of_a_finished_day_runs_with_force(spark, warehouse):
+    wh, ran = warehouse
+    _mark(spark, wh, *o.DAY_STEPS)
+    assert o.run_unit("01", D, warehouse=wh, force=True) == 0
+    assert ran == [("01", D)]
+
+
 def test_a_step_is_refused_in_a_warehouse_of_the_other_coverage(spark, warehouse, capsys):
     from opdi.utils.storage import StorageManager
 

@@ -597,12 +597,25 @@ def _attempt_unit(
             print(f"Refused: {problem}")
             return 1
         key = unit_key(step, day)
-        # Steps 00 and 01 are never skipped on their mark: step 00 checks
+        # Steps 00 and 01 are never skipped on their own mark: step 00 checks
         # which reference tables are missing or empty and builds only those,
         # and step 01 lists the report folders of its three days and fetches
-        # only the missing ones.
+        # only the missing ones (it is skipped when the whole day is built).
         if not force and step not in (REFERENCE_STEP, "01") and storage.is_done(key):
             print(f"  {label} is already finished; skipped (pass --force to run it again)")
+            return 0
+        # Step 01 of a day whose later steps are all finished has nothing left to
+        # feed: the day is built, and its reports may have been pruned, so fetching
+        # them again would only download the archive for nothing.
+        if (
+            not force
+            and step == "01"
+            and all(storage.is_done(unit_key(s, day)) for s in DAY_STEPS if s != "01")
+        ):
+            print(
+                f"  {label}: every later step of the day is already finished; skipped "
+                "(pass --force to run it again)"
+            )
             return 0
         if day is not None:
             gone = missing_inputs(storage, step, day)
