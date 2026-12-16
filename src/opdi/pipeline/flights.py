@@ -350,6 +350,18 @@ def _releases_zones(method):
     return wrapper
 
 
+def one_task_per_day(df: DataFrame) -> DataFrame:
+    """``df`` with the flights of each day (``DOF``) together in one task.
+
+    For a write partitioned by ``DOF``: each day is then written as one file.
+    There is no sort. The rows of a day only have to sit in one task; sorting
+    by ``DOF`` on top of this shuffled the same rows a second time, after a
+    pass that sampled them to find the sort ranges, and did not order the
+    flights inside a day.
+    """
+    return df.repartition("DOF")
+
+
 class FlightListProcessor:
     """Step 03: build the flight list from the tracks.
 
@@ -2209,7 +2221,7 @@ class FlightListProcessor:
         # processing a day again replaces it rather than adding to it.
         # ``process_overflights`` then appends into the same days, so it must
         # run after this pass and must not overwrite.
-        flight_table = flight_table.repartition("DOF").orderBy("DOF")
+        flight_table = one_task_per_day(flight_table)
         self.storage.write_table(flight_table, table_name, mode=write_mode, partition_by=["DOF"])
 
         self._mark_month_processed(month, self._dai_log)
@@ -2238,7 +2250,7 @@ class FlightListProcessor:
         flight_table = self._fetch_overflights(month)
         flight_table = self._add_osn_aircraft_db_data(flight_table)
 
-        flight_table = flight_table.repartition("DOF").orderBy("DOF")
+        flight_table = one_task_per_day(flight_table)
         # Append, never overwrite: this lands in partitions ``process_dai``
         # has already filled for the same days, and replacing them here would
         # delete every departure and arrival it just wrote.
