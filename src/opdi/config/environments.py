@@ -30,10 +30,6 @@ OPENSKY_CLUSTER_SETTINGS = {
     # 35,750 to 36,250 executor-seconds). Steps 03, 04b and 09 unchanged.
     # Step 02 uses 416 (OPENSKY_STEP_SETTINGS).
     "spark.sql.shuffle.partitions": "104",
-    # Copies lost with an executor are made again on another one, so the
-    # kept frames of step 04 (kept twice, see
-    # opdi.utils.spark_helpers.keep_frame) survive more than one loss.
-    "spark.storage.replication.proactive": "true",
     # Executors lost to the container's memory limit count as failures of
     # the tasks and stages they ran; Spark's default of 4 attempts let one run
     # of step 04b fail. 8 gives room for losses that do not repeat.

@@ -5,7 +5,6 @@ from opdi.config.environments import OPENSKY_CLUSTER_SETTINGS
 
 KEPT = {
     "spark.sql.shuffle.partitions": "104",
-    "spark.storage.replication.proactive": "true",
     "spark.task.maxFailures": "8",
     "spark.stage.maxConsecutiveAttempts": "8",
     "spark.excludeOnFailure.enabled": "true",
