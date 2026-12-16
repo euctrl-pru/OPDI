@@ -193,8 +193,7 @@ def copy_to_public(
                     _with_parent(filesystem, dst, lambda s=src, t=dst: filesystem.copy_file(s, t))
                 result[key] += 1
             except Exception as exc:  # noqa: BLE001 - reported, the other days go on
-                result["errors"].append(f"{src}: {exc}")
-                log(f"  failed: {src}: {exc}")
+                _error(result, log, f"{src}: {exc}")
                 complete = False
         if complete:
             listed.append(d)
@@ -210,7 +209,7 @@ def copy_to_public(
                     _exists(filesystem, f"{target}/{_rel(table, d)}") for table in TABLES
                 )
             except Exception as exc:  # noqa: BLE001
-                result["errors"].append(f"{target} {d}: {exc}")
+                _error(result, log, f"{target} {d}: {exc}")
                 there = d in before
             if there:
                 listed.append(d)
@@ -229,12 +228,18 @@ def copy_to_public(
             if first <= d <= last:
                 continue
             try:
+                # One file at a time, then the empty folder: the OpenSky MinIO refuses
+                # pyarrow's bulk delete of a folder's files (DeleteObjects without
+                # Content-MD5), while it deletes single objects.
                 files = filesystem.get_file_info(fs.FileSelector(folder, recursive=True))
+                for f in files:
+                    if f.type == fs.FileType.File:
+                        filesystem.delete_file(f.path)
+                        result["removed"] += 1
                 filesystem.delete_dir(folder)
-                result["removed"] += sum(1 for f in files if f.type == fs.FileType.File)
                 log(f"  removed {folder}")
             except Exception as exc:  # noqa: BLE001
-                result["errors"].append(f"{folder}: {exc}")
+                _error(result, log, f"{folder}: {exc}")
         try:
             for year in filesystem.get_file_info(
                 fs.FileSelector(f"{target}/{table}", allow_not_found=True)
@@ -244,7 +249,7 @@ def copy_to_public(
                 ):
                     filesystem.delete_dir(year.path)
         except Exception as exc:  # noqa: BLE001
-            result["errors"].append(f"{target}/{table}: {exc}")
+            _error(result, log, f"{target}/{table}: {exc}")
 
     # The catalogue and indexes of the days that are there.
     days = listed
@@ -252,7 +257,7 @@ def copy_to_public(
         keep = pc.is_in(catalogue.column("day"), value_set=_date_array(days))
         _write_parquet(filesystem, catalogue.filter(keep), f"{target}/catalogue.parquet")
     except Exception as exc:  # noqa: BLE001
-        result["errors"].append(f"catalogue: {exc}")
+        _error(result, log, f"catalogue: {exc}")
     months_present = sorted({d.replace(day=1) for d in days})
     written = set()
     for month in months_present:
@@ -267,7 +272,7 @@ def copy_to_public(
             written.add(name)
         except Exception as exc:  # noqa: BLE001
             # The public index of that month is kept as it is.
-            result["errors"].append(f"{src}: {exc}")
+            _error(result, log, f"{src}: {exc}")
             written.add(name)
     try:
         for info in filesystem.get_file_info(
@@ -277,7 +282,7 @@ def copy_to_public(
                 filesystem.delete_file(info.path)
                 log(f"  removed {info.path}")
     except Exception as exc:  # noqa: BLE001
-        result["errors"].append(f"{target}/index: {exc}")
+        _error(result, log, f"{target}/index: {exc}")
 
     log(
         f"  {len(listed)} day(s) public: {result['copied']} copied, {result['replaced']} "
@@ -285,6 +290,12 @@ def copy_to_public(
         f"{len(result['skipped'])} skipped, {len(result['errors'])} error(s)"
     )
     return result
+
+
+def _error(result: dict, log: Callable[[str], None], message: str) -> None:
+    """Record an unexpected error and print it, so the log says what failed and why."""
+    result["errors"].append(message)
+    log(f"  failed: {message}")
 
 
 #: Rows read at a time when an index is filtered. A month's index holds about

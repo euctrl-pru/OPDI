@@ -232,6 +232,52 @@ def test_a_failing_copy_is_reported_and_the_rest_done(roots):
     assert Path(target, _rel("flight_list", DAYS[1])).is_file()
 
 
+class _LikeMinio(_Handler):
+    """Refuses to delete a folder that still holds files, as the OpenSky MinIO refuses
+    pyarrow's bulk delete (DeleteObjects without Content-MD5). Single files delete."""
+
+    def __init__(self, fail_delete=None):
+        super().__init__()
+        self.fail_delete = fail_delete
+
+    def delete_dir(self, path):
+        if any(i.type == fs.FileType.File for i in self.local.get_file_info(
+            fs.FileSelector(path, recursive=True)
+        )):
+            raise OSError("AWS Error UNKNOWN (HTTP status 400) during DeleteObjects "
+                          "operation: MissingContentMD5")
+        super().delete_dir(path)
+
+    def delete_file(self, path):
+        if self.fail_delete and self.fail_delete in path:
+            raise PermissionError(f"access denied: {path}")
+        super().delete_file(path)
+
+
+def test_days_that_left_the_window_are_removed_file_by_file(roots):
+    _run(roots)
+    result = _run(roots, day=dt.date(2027, 1, 1), filesystem=fs.PyFileSystem(_LikeMinio()))
+    _, target = roots
+    assert result["errors"] == []
+    assert result["removed"] == 2
+    assert not Path(target, "flight_list", "year=2026", "dof=2026-06-15").exists()
+    assert not Path(target, "flight_events", "year=2026", "dof=2026-06-15").exists()
+
+
+def test_every_error_is_printed_with_its_reason(roots):
+    _run(roots)
+    lines = []
+    handler = _LikeMinio(fail_delete="dof=2026-06-15")
+    result = copy_to_public(
+        fs.PyFileSystem(handler), *roots, dt.date(2027, 1, 1), log=lines.append
+    )
+    assert len(result["errors"]) == 2
+    printed = "\n".join(lines)
+    for error in result["errors"]:
+        assert error in printed
+    assert "access denied" in printed
+
+
 def test_dry_run_changes_nothing(roots):
     result = _run(roots, dry_run=True)
     _, target = roots
