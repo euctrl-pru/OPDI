@@ -12,6 +12,9 @@ KEPT = {
     "spark.excludeOnFailure.task.maxTaskAttemptsPerExecutor": "1",
     "spark.hadoop.fs.s3a.retry.throttle.interval": "1s",
     "spark.hadoop.fs.s3a.connection.request.timeout": "120s",
+    "spark.hadoop.fs.s3a.fast.upload.buffer": "bytebuffer",
+    "spark.hadoop.fs.s3a.multipart.size": "32M",
+    "spark.hadoop.fs.s3a.fast.upload.active.blocks": "2",
 }
 
 

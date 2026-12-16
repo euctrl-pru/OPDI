@@ -57,6 +57,17 @@ OPENSKY_CLUSTER_SETTINGS = {
     "spark.hadoop.fs.s3a.retry.throttle.limit": "20",
     "spark.hadoop.fs.s3a.retry.throttle.interval": "1s",
     "spark.hadoop.fs.s3a.connection.request.timeout": "120s",
+    # Every file written to S3 was first written to the executor's local disk
+    # and uploaded from there (fs.s3a.fast.upload.buffer=disk, Hadoop's
+    # default): about 35 GB per day for the reports, the tracks and the
+    # cleaned tracks. It is now held in memory outside the Java heap while it
+    # is uploaded. Parts of 32 MB with two waiting per file bound this at
+    # about 100 MB per file being written, about 200 MB per executor with its
+    # two tasks, inside the 2,560 MB an executor has outside the heap. A file
+    # can still be 320 GB (10,000 parts).
+    "spark.hadoop.fs.s3a.fast.upload.buffer": "bytebuffer",
+    "spark.hadoop.fs.s3a.multipart.size": "32M",
+    "spark.hadoop.fs.s3a.fast.upload.active.blocks": "2",
     # Record the memory of each executor's processes (Java and Python) with
     # each stage, so that the event log shows how close a step comes to the
     # container's limit. Read from /proc; no measurable cost.
