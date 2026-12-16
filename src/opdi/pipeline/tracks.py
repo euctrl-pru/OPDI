@@ -133,6 +133,19 @@ def keep_tracks_starting_in(df, claim_start, claim_end):
     return out.filter((col(tmp) >= lit(claim_start)) & (col(tmp) < lit(claim_end))).drop(tmp)
 
 
+def with_track_day(df):
+    """``df`` with ``dof``, the day of the first report of each track.
+
+    The day the *track* starts, not the day of each report, so a track that
+    crosses midnight stays in one day folder and the day that owns it reads
+    it back whole.
+
+    Args:
+        df: Reports with ``track_id`` and ``event_time``.
+    """
+    return df.withColumn("dof", to_date(f_min("event_time").over(Window.partitionBy("track_id"))))
+
+
 def tracks_touching_window_end(df, read_end, margin_seconds=60):
     """Tracks whose last sample sits within ``margin_seconds`` of ``read_end``.
 
@@ -442,6 +455,49 @@ class TrackProcessor:
         params = SegmentationParams.from_config(self.config.segmentation)
         return assign_track_id(df, ARMS[resolved](), params)
 
+    def _finish_tracks(self, df: DataFrame, source_columns: List[str]) -> DataFrame:
+        """The frame step 02 writes: the tracks with their measures, day and H3 cells.
+
+        The reports arrive grouped by track (``keep_tracks_starting_in``
+        groups them). The distances, the cleaned altitudes and the day of the
+        track are windows over one track, so they use that grouping. The H3
+        cells come last: they are computed by a Python function, and after one
+        Spark no longer knows the reports are grouped by track, so a window
+        after it shuffles the whole day again (13.8 GB on the OpenSky cluster
+        for 2026-07-24).
+
+        The frame is not redistributed before the write. Its reports are
+        already grouped by track, so the day is written as many files in
+        parallel and every report of a track is in one file; a
+        ``repartition("dof", "track_id")`` here moved the whole day between
+        the executors once more for the same files (14.6 GB on that day).
+
+        Args:
+            df: Reports with ``track_id`` and the columns of ``source_columns``.
+            source_columns: The columns read plus ``track_id``, in the order
+                of the table.
+
+        Returns:
+            ``source_columns``, the H3 columns, ``segment_distance_nm``,
+            ``cumulative_distance_nm``, ``geo_altitude_c``,
+            ``baro_altitude_c`` and ``dof``, in the order of ``osn_tracks``.
+        """
+        df = df.select(*source_columns)
+        df = self._add_cumulative_distance(df)
+        df = self._add_clean_altitude(df, col_name="geo_altitude")
+        df = self._add_clean_altitude(df, col_name="baro_altitude")
+        df = with_track_day(df)
+        df = self._add_h3_encoding(df)
+        return df.select(
+            *source_columns,
+            *h3_list_prep(self.h3_resolutions),
+            "segment_distance_nm",
+            "cumulative_distance_nm",
+            "geo_altitude_c",
+            "baro_altitude_c",
+            "dof",
+        )
+
     def _add_h3_encoding(self, df: DataFrame) -> DataFrame:
         """Add H3 hexagonal grid indices at configured resolutions.
 
@@ -590,9 +646,6 @@ class TrackProcessor:
 
         print(f"Processing tracks for month {month.strftime('%Y-%m')}... ({datetime.now()})")
 
-        # Prepare H3 column names
-        h3_columns = h3_list_prep(self.h3_resolutions)
-
         # Get month boundaries
         start_time, end_time = get_start_end_of_month(month)
         start_time_str = datetime.utcfromtimestamp(start_time).strftime("%Y-%m-%d %H:%M:%S")
@@ -609,7 +662,7 @@ class TrackProcessor:
               AND (event_time < TIMESTAMP('{end_time_str}'));
         """)
 
-        # Before `original_columns`, so `source` survives the select below,
+        # Before `source_columns`, so `source` survives the select below,
         # and before `_add_track_id`, so segmentation sees both feeds.
         df_month = self._merge_adsc(df_month, start_time_str, end_time_str)
 
@@ -618,8 +671,9 @@ class TrackProcessor:
         if claim is not None:
             df_month = keep_aircraft_seen_in(df_month, claim[0], claim[1])
 
-        # Store original column names + new columns we'll add
-        original_columns = df_month.columns + ["track_id"] + h3_columns
+        # The columns read, plus the track id: what the frame keeps of the
+        # steps below (their temporary columns are dropped).
+        source_columns = df_month.columns + ["track_id"]
 
         # Step 1: Add track ID
         df_month = self._add_track_id(df_month)
@@ -634,32 +688,9 @@ class TrackProcessor:
         if claim is not None:
             df_month = keep_tracks_starting_in(df_month, claim[0], claim[1])
 
-        # Step 2: Add H3 encoding
-        df_month = self._add_h3_encoding(df_month)
-
-        # Select only the columns we want (drops temporary columns)
-        df_month = df_month.select(original_columns)
-
-        # Step 3: Add distance calculations
-        df_month = self._add_cumulative_distance(df_month)
-
-        # Step 4: Clean altitude data
-        df_month = self._add_clean_altitude(df_month, col_name="geo_altitude")
-        df_month = self._add_clean_altitude(df_month, col_name="baro_altitude")
-
-        # Prepare for write.
-        #
-        # ``dof`` is the day the *track* starts, not the day of each report,
-        # so a track that crosses midnight stays in one day folder and the
-        # day that owns it reads it back whole.
-        df_month = df_month.withColumn(
-            "dof",
-            to_date(f_min("event_time").over(Window.partitionBy("track_id"))),
-        )
-        # Spread over many tasks by track, so that the day is written as many
-        # files in parallel; every report of a track stays in one file. (Grouping
-        # by ``dof`` alone put the whole day into one task and one file.)
-        df_month = df_month.repartition("dof", "track_id")
+        # Steps 2 to 4: distances, cleaned altitudes, the day of the track and
+        # the H3 cells, in the order that shuffles the reports once.
+        df_month = self._finish_tracks(df_month, source_columns)
 
         # Overwrite, not append, and safe because it is partitioned: only the
         # days present are replaced, so re-running a day stops duplicating it
@@ -762,8 +793,7 @@ class TrackProcessor:
 
         fmt = "%Y-%m-%d %H:%M:%S"
         print(
-            f"Processing tracks starting on {day} "
-            f"(reading {read_start:{fmt}} .. {read_end:{fmt}})"
+            f"Processing tracks starting on {day} (reading {read_start:{fmt}} .. {read_end:{fmt}})"
         )
 
         self.process_month(
