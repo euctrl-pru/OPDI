@@ -98,7 +98,13 @@ def keep_aircraft_seen_in(df, claim_start, claim_end):
     # A join condition rather than ``on="icao24"``, which would move the
     # column to the front. NULL-safe: reports without an address are one
     # group for the track rule, and they are kept when the day has some.
-    return df.join(seen, df["icao24"].eqNullSafe(seen["_seen_icao24"]), "left_semi")
+    #
+    # The list is sent to every executor (``broadcast``): it holds one row per
+    # aircraft seen on the day, a few hundred thousand short strings at most.
+    # Joined without it, Spark shuffled every report read (the day and the
+    # hours around it) by aircraft just to compare it with the list: 43.6 GB
+    # on the OpenSky cluster for 2026-07-24.
+    return df.join(F.broadcast(seen), df["icao24"].eqNullSafe(seen["_seen_icao24"]), "left_semi")
 
 
 def keep_tracks_starting_in(df, claim_start, claim_end):
