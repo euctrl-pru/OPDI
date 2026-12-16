@@ -30,6 +30,13 @@ OPENSKY_CLUSTER_SETTINGS = {
     # 35,750 to 36,250 executor-seconds). Steps 03, 04b and 09 unchanged.
     # Step 02 uses 416 (OPENSKY_STEP_SETTINGS).
     "spark.sql.shuffle.partitions": "104",
+    # What Spark writes to the executors' local disks (shuffle files, spilled
+    # data, saved blocks) is compressed with zstd instead of Spark's default
+    # lz4. The same shuffle of one file of reports of 2026-07-24 (750,597
+    # rows) wrote 58.0 MB with zstd and 73.7 MB with lz4 (-21%), in the same
+    # time on one machine. Compression is lossless: the rows read back are
+    # the rows written.
+    "spark.io.compression.codec": "zstd",
     # Executors lost to the container's memory limit count as failures of
     # the tasks and stages they ran; Spark's default of 4 attempts let one run
     # of step 04b fail. 8 gives room for losses that do not repeat.
