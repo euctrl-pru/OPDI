@@ -14,7 +14,7 @@ See https://www.opdi.aero/content/methods/track-identity.html.
 import math
 import os
 from datetime import date, datetime, timedelta
-from typing import List
+from typing import List, Sequence
 
 import h3
 import pandas as pd
@@ -58,6 +58,7 @@ from pyspark.sql.types import StringType
 
 from opdi.cleaning.native import AVIATION_UNIT_FACTOR
 from opdi.config import OPDIConfig
+from opdi.pipeline.segmentation.base import GROUP_COLUMN
 from opdi.utils.datetime_helpers import get_start_end_of_month
 from opdi.utils.h3_helpers import h3_list_prep
 from opdi.utils.storage import StorageManager
@@ -107,7 +108,24 @@ def keep_aircraft_seen_in(df, claim_start, claim_end):
     return df.join(F.broadcast(seen), df["icao24"].eqNullSafe(seen["_seen_icao24"]), "left_semi")
 
 
-def keep_tracks_starting_in(df, claim_start, claim_end):
+def track_keys(df) -> tuple:
+    """The columns to partition a window over one track by, for ``df``.
+
+    ``("track_id",)``, or the group column of the track rule and
+    ``track_id`` when ``df`` still carries the group
+    (:func:`opdi.pipeline.segmentation.assign_track_id` with
+    ``keep_group``). Every report of a track has the same group, so both give
+    the same partitions. With the group in front Spark sees that reports
+    grouped by aircraft for the track rule are grouped for the window too,
+    and does not shuffle them by track (22.6 GB on the OpenSky cluster for
+    2026-07-24).
+    """
+    if GROUP_COLUMN in df.columns:
+        return (GROUP_COLUMN, "track_id")
+    return ("track_id",)
+
+
+def keep_tracks_starting_in(df, claim_start, claim_end, by: Sequence[str] = ("track_id",)):
     """Keep whole tracks whose first sample falls in ``[claim_start, claim_end)``.
 
     The rule that makes day-by-day processing a partition rather than an
@@ -130,16 +148,17 @@ def keep_tracks_starting_in(df, claim_start, claim_end):
         df: State vectors that already carry ``track_id``.
         claim_start: First instant of the day, inclusive.
         claim_end: First instant of the next day, exclusive.
+        by: The columns that identify a track; see :func:`track_keys`.
     """
     # Materialised, not inlined: Spark rejects a window function inside a
     # WHERE clause, and the obvious one-liner fails with a message that names
     # the clause rather than the cause.
     tmp = "_track_first_sample"
-    out = df.withColumn(tmp, f_min("event_time").over(Window.partitionBy("track_id")))
+    out = df.withColumn(tmp, f_min("event_time").over(Window.partitionBy(*by)))
     return out.filter((col(tmp) >= lit(claim_start)) & (col(tmp) < lit(claim_end))).drop(tmp)
 
 
-def with_track_day(df):
+def with_track_day(df, by: Sequence[str] = ("track_id",)):
     """``df`` with ``dof``, the day of the first report of each track.
 
     The day the *track* starts, not the day of each report, so a track that
@@ -148,8 +167,9 @@ def with_track_day(df):
 
     Args:
         df: Reports with ``track_id`` and ``event_time``.
+        by: The columns that identify a track; see :func:`track_keys`.
     """
-    return df.withColumn("dof", to_date(f_min("event_time").over(Window.partitionBy("track_id"))))
+    return df.withColumn("dof", to_date(f_min("event_time").over(Window.partitionBy(*by))))
 
 
 def tracks_touching_window_end(df, read_end, margin_seconds=60):
@@ -338,7 +358,7 @@ class TrackProcessor:
             kept, allowMissingColumns=True
         )
 
-    def _add_track_id(self, df: DataFrame) -> DataFrame:
+    def _add_track_id(self, df: DataFrame, keep_group: bool = False) -> DataFrame:
         """Add ``track_id`` to every state vector.
 
         ``legacy``, the rule of release v0.0.2:
@@ -356,13 +376,15 @@ class TrackProcessor:
 
         Args:
             df: State vectors.
+            keep_group: Keep the group column of the track rule on the result
+                (:func:`track_keys`). The ``legacy`` rule has none to keep.
 
         Returns:
             The state vectors with a ``track_id`` column.
         """
         method = self.config.segmentation.method
         if method != "legacy":
-            return self._add_track_id_segmentation(df, method)
+            return self._add_track_id_segmentation(df, method, keep_group=keep_group)
 
         # Add timestamp column
         df = df.withColumn("event_time_ts", to_timestamp("event_time"))
@@ -430,7 +452,9 @@ class TrackProcessor:
 
         return df
 
-    def _add_track_id_segmentation(self, df: DataFrame, method: str) -> DataFrame:
+    def _add_track_id_segmentation(
+        self, df: DataFrame, method: str, keep_group: bool = False
+    ) -> DataFrame:
         """``track_id`` from a rule of :mod:`opdi.pipeline.segmentation`.
 
         The thresholds come from ``config.segmentation`` through
@@ -439,6 +463,7 @@ class TrackProcessor:
         Args:
             df: State vectors.
             method: Name of the rule in the registry, or ``standard``.
+            keep_group: Keep the group column of the rule on the result.
 
         Returns:
             The state vectors with a ``track_id`` column.
@@ -459,7 +484,7 @@ class TrackProcessor:
             known = sorted(set(ARMS) | {"standard"})
             raise ValueError(f"unknown segmentation method {method!r}; known: {', '.join(known)}")
         params = SegmentationParams.from_config(self.config.segmentation)
-        return assign_track_id(df, ARMS[resolved](), params)
+        return assign_track_id(df, ARMS[resolved](), params, keep_group=keep_group)
 
     def _finish_tracks(self, df: DataFrame, source_columns: List[str]) -> DataFrame:
         """The frame step 02 writes: the tracks with their measures, day and H3 cells.
@@ -488,11 +513,15 @@ class TrackProcessor:
             ``cumulative_distance_nm``, ``geo_altitude_c``,
             ``baro_altitude_c`` and ``dof``, in the order of ``osn_tracks``.
         """
-        df = df.select(*source_columns)
-        df = self._add_cumulative_distance(df)
-        df = self._add_clean_altitude(df, col_name="geo_altitude")
-        df = self._add_clean_altitude(df, col_name="baro_altitude")
-        df = with_track_day(df)
+        # The group of the track rule, when the reports carry it, stays until
+        # the last select: the windows below are partitioned by it and the
+        # track (track_keys), which needs no shuffle after the track rule.
+        by = track_keys(df)
+        df = df.select(*source_columns, *[c for c in by if c not in source_columns])
+        df = self._add_cumulative_distance(df, by=by)
+        df = self._add_clean_altitude(df, col_name="geo_altitude", by=by)
+        df = self._add_clean_altitude(df, col_name="baro_altitude", by=by)
+        df = with_track_day(df, by=by)
         df = self._add_h3_encoding(df)
         return df.select(
             *source_columns,
@@ -525,7 +554,9 @@ class TrackProcessor:
 
         return df
 
-    def _add_cumulative_distance(self, df: DataFrame) -> DataFrame:
+    def _add_cumulative_distance(
+        self, df: DataFrame, by: Sequence[str] = ("track_id",)
+    ) -> DataFrame:
         """Add the distance from the previous report and the distance flown.
 
         Great-circle (haversine) distance with an Earth radius of 6371 km,
@@ -534,17 +565,16 @@ class TrackProcessor:
 
         Args:
             df: Reports with ``lat``, ``lon``, ``track_id`` and ``event_time``.
+            by: The columns that identify a track; see :func:`track_keys`.
 
         Returns:
             The reports with ``segment_distance_nm`` and
             ``cumulative_distance_nm``.
         """
         # Define window specifications
-        window_lag = Window.partitionBy("track_id").orderBy("event_time")
+        window_lag = Window.partitionBy(*by).orderBy("event_time")
         window_cumsum = (
-            Window.partitionBy("track_id")
-            .orderBy("event_time")
-            .rowsBetween(Window.unboundedPreceding, 0)
+            Window.partitionBy(*by).orderBy("event_time").rowsBetween(Window.unboundedPreceding, 0)
         )
 
         # Convert degrees to radians
@@ -582,7 +612,9 @@ class TrackProcessor:
 
         return df
 
-    def _add_clean_altitude(self, df: DataFrame, col_name: str) -> DataFrame:
+    def _add_clean_altitude(
+        self, df: DataFrame, col_name: str, by: Sequence[str] = ("track_id",)
+    ) -> DataFrame:
         """Set to NULL the altitudes that change implausibly fast.
 
         ``{col_name}_c`` is the altitude with every report whose rate of
@@ -599,11 +631,12 @@ class TrackProcessor:
             df: Reports with the altitude column, ``track_id`` and
                 ``event_time``.
             col_name: ``"baro_altitude"`` or ``"geo_altitude"``.
+            by: The columns that identify a track; see :func:`track_keys`.
 
         Returns:
             The same rows, plus ``{col_name}_c``.
         """
-        window_spec = Window.partitionBy("track_id").orderBy("event_time")
+        window_spec = Window.partitionBy(*by).orderBy("event_time")
 
         seconds = unix_timestamp("event_time") - unix_timestamp(lag("event_time").over(window_spec))
         # A zero or missing time step gives a NULL rate, which does not fail
@@ -682,7 +715,11 @@ class TrackProcessor:
         source_columns = df_month.columns + ["track_id"]
 
         # Step 1: Add track ID
-        df_month = self._add_track_id(df_month)
+        #
+        # The group of the track rule stays on the reports: the windows per
+        # track that follow use it (track_keys), and _finish_tracks leaves it
+        # out of the table.
+        df_month = self._add_track_id(df_month, keep_group=True)
 
         # Step 1b: keep only the tracks this batch owns.
         #
@@ -692,7 +729,9 @@ class TrackProcessor:
         # neighbouring days, and this is where they go back. Without it the
         # overlap would double-process every track that spans a boundary.
         if claim is not None:
-            df_month = keep_tracks_starting_in(df_month, claim[0], claim[1])
+            df_month = keep_tracks_starting_in(
+                df_month, claim[0], claim[1], by=track_keys(df_month)
+            )
 
         # Steps 2 to 4: distances, cleaned altitudes, the day of the track and
         # the H3 cells, in the order that shuffles the reports once.
