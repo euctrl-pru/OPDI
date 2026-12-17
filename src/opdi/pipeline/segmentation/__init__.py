@@ -8,6 +8,7 @@ names.
 """
 
 from opdi.pipeline.segmentation.base import (
+    GROUP_COLUMN,
     BreakRule,
     SegmentationParams,
     altitude_ft,
@@ -19,6 +20,7 @@ from opdi.pipeline.segmentation.base import (
 )
 
 __all__ = [
+    "GROUP_COLUMN",
     "BreakRule",
     "SegmentationParams",
     "assign_track_id",

@@ -30,10 +30,13 @@ OPENSKY_CLUSTER_SETTINGS = {
     # 35,750 to 36,250 executor-seconds). Steps 03, 04b and 09 unchanged.
     # Step 02 uses 416 (OPENSKY_STEP_SETTINGS).
     "spark.sql.shuffle.partitions": "104",
-    # Copies lost with an executor are made again on another one, so the
-    # kept frames of step 04 (kept twice, see
-    # opdi.utils.spark_helpers.keep_frame) survive more than one loss.
-    "spark.storage.replication.proactive": "true",
+    # What Spark writes to the executors' local disks (shuffle files, spilled
+    # data, saved blocks) is compressed with zstd instead of Spark's default
+    # lz4. The same shuffle of one file of reports of 2026-07-24 (750,597
+    # rows) wrote 58.0 MB with zstd and 73.7 MB with lz4 (-21%), in the same
+    # time on one machine. Compression is lossless: the rows read back are
+    # the rows written.
+    "spark.io.compression.codec": "zstd",
     # Executors lost to the container's memory limit count as failures of
     # the tasks and stages they ran; Spark's default of 4 attempts let one run
     # of step 04b fail. 8 gives room for losses that do not repeat.
@@ -54,6 +57,17 @@ OPENSKY_CLUSTER_SETTINGS = {
     "spark.hadoop.fs.s3a.retry.throttle.limit": "20",
     "spark.hadoop.fs.s3a.retry.throttle.interval": "1s",
     "spark.hadoop.fs.s3a.connection.request.timeout": "120s",
+    # Every file written to S3 was first written to the executor's local disk
+    # and uploaded from there (fs.s3a.fast.upload.buffer=disk, Hadoop's
+    # default): about 35 GB per day for the reports, the tracks and the
+    # cleaned tracks. It is now held in memory outside the Java heap while it
+    # is uploaded. Parts of 32 MB with two waiting per file bound this at
+    # about 100 MB per file being written, about 200 MB per executor with its
+    # two tasks, inside the 2,560 MB an executor has outside the heap. A file
+    # can still be 320 GB (10,000 parts).
+    "spark.hadoop.fs.s3a.fast.upload.buffer": "bytebuffer",
+    "spark.hadoop.fs.s3a.multipart.size": "32M",
+    "spark.hadoop.fs.s3a.fast.upload.active.blocks": "2",
     # Record the memory of each executor's processes (Java and Python) with
     # each stage, so that the event log shows how close a step comes to the
     # container's limit. Read from /proc; no measurable cost.

@@ -61,6 +61,9 @@ _ALT_FT = "_alt_ft"
 _SPD_KT = "_spd_kt"
 #: The hashed group key; see the module description.
 _GRP = "_grp"
+#: The name of the group column for a caller that asks :func:`assign_track_id`
+#: to keep it (``keep_group``).
+GROUP_COLUMN = _GRP
 #: ``event_time`` as a timestamp, the order of the reports in a group.
 _TS = "_ts"
 
@@ -180,14 +183,24 @@ class BreakRule:
             )
 
 
-def assign_track_id(df: DataFrame, rule: BreakRule, params: SegmentationParams) -> DataFrame:
+def assign_track_id(
+    df: DataFrame, rule: BreakRule, params: SegmentationParams, keep_group: bool = False
+) -> DataFrame:
     """Add ``track_id`` to state vectors according to ``rule``.
+
+    With ``keep_group`` the result keeps the group column
+    (:data:`GROUP_COLUMN`). The reports leave this function grouped by it,
+    and every report of a track has the same group (the track id starts with
+    it). A caller that partitions its windows by the group and the track
+    therefore gets the partitions of the track alone without Spark shuffling
+    the reports again; see :func:`opdi.pipeline.tracks.track_keys`.
 
     Args:
         df: State vectors with at least ``event_time`` and the columns of
             ``rule.group_cols``.
         rule: The track rule.
         params: Thresholds read by the rule's break expression.
+        keep_group: Keep the group column in the result.
 
     Returns:
         The state vectors with a ``track_id`` column. The id is the first 16
@@ -234,7 +247,7 @@ def assign_track_id(df: DataFrame, rule: BreakRule, params: SegmentationParams) 
             ]
         out = out.withColumn("track_id", F.concat(*parts))
 
-    return out.drop(*_TEMP_COLS)
+    return out.drop(*[c for c in _TEMP_COLS if not (keep_group and c == _GRP)])
 
 
 def segment_window() -> WindowSpec:

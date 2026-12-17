@@ -536,8 +536,8 @@ def block_events(
     # that the plan of the reports and of the other event families is not
     # repeated in every part of this one; repeated, it is large enough to
     # exhaust the memory of the Spark driver before the job starts. The kept
-    # data live on the executors, twice: when one executor is lost, the other
-    # copy is read.
+    # data live on the executors, once: when one executor is lost, the step
+    # fails and is run again.
     reports = sdf.withColumn("_ground", _report_on_ground(sdf, config))
     # Reports in flight are left out of the movement rather than counted as
     # standing still, so a garbled altitude on the ground (a report or two at
