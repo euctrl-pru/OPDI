@@ -8,6 +8,7 @@ extract would only make the suite slower. The parsing itself is covered by
 
 import pytest
 
+from opdi.reference.osm_world import WORLD_EXTRACT_NAME
 from opdi.runner import _AEROWAY_EXTRACT_PREFIX, _fmt_size, _prepare_layout_extract
 
 
@@ -110,7 +111,9 @@ class _FakeStorage:
             self.files[path] = f.read()
 
 
-_KEPT = "s3a://bucket/opdi/v2.0.0/_state/osm/aeroway-world.osm.pbf"
+# Follows the constant: the name carries the version of the build, and raising
+# it is how a warehouse holding an unusable extract starts building a new one.
+_KEPT = f"s3a://bucket/opdi/v2.0.0/_state/osm/{WORLD_EXTRACT_NAME}"
 
 
 def _patch_world(monkeypatch, tmp_path, kept):
@@ -122,7 +125,7 @@ def _patch_world(monkeypatch, tmp_path, kept):
 
     def fake_build(work_dir, **kwargs):
         built.append(work_dir)
-        out = tmp_path / "work" / "aeroway-world.osm.pbf"
+        out = tmp_path / "work" / WORLD_EXTRACT_NAME
         out.write_bytes(b"new world")
         return str(out)
 
