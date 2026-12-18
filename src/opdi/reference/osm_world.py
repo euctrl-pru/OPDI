@@ -54,7 +54,17 @@ WORLD_REGIONS = (
 
 #: File name of the merged worldwide extract. The ``aeroway-`` prefix tells
 #: step 00b the file is already filtered.
-WORLD_EXTRACT_NAME = "aeroway-world.osm.pbf"
+#:
+#: The name carries the version of the build, because the extract is kept in
+#: the warehouse and reused: a warehouse that holds one built by an older,
+#: faulty version would keep reusing it, and the file is only replaceable by
+#: whoever can delete from that storage. Raise the version when a change makes
+#: the extracts built before it unusable; the next build then writes a new
+#: name and leaves the old file alone.
+#:
+#: v2: the extracts built before it can hold the same way twice, which makes
+#: them unreadable (``Way ID twice in input``); see :func:`merge`.
+WORLD_EXTRACT_NAME = "aeroway-world-v2.osm.pbf"
 
 #: Free space, in bytes, left over after a download, for the filtered files
 #: and anything else on the disk.
