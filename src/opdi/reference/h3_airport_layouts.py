@@ -566,6 +566,16 @@ class AirportLayoutGenerator:
         # stale table.
         first_write = not processed_success
 
+        if self.pbf_path:
+            # Read the extract before the first airport. An extract that cannot
+            # be read fails every airport with the same error, one read each,
+            # and leaves no table; it is reported once, here, and stops the step.
+            if self._pbf_source is None:
+                from opdi.reference.pbf_source import PbfLayoutSource
+
+                self._pbf_source = PbfLayoutSource(self.pbf_path, self.storage)
+            self._pbf_source.load()
+
         for apt_icao in airports_df.ident.to_list():
             print(f"Processing {apt_icao}...")
 

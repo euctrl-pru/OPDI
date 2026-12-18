@@ -11,8 +11,9 @@ builds that extract when none is given:
    (``osmium tags-filter <file> nwr/aeroway``), which keeps the ``aeroway``
    nodes, ways and relations together with the nodes and member ways they
    refer to, and deletes the downloaded file;
-3. it merges the filtered files into one (``osmium merge``), which writes an
-   object found in two neighbouring regions only once.
+3. it merges the filtered files into one (``osmium merge`` and
+   ``osmium time-filter``), which writes an object found in two neighbouring
+   regions only once, in its latest version.
 
 The next region downloads while the last one is filtered, so the disk holds
 at most two raw regions at a time. The regions are ordered so that a large
@@ -162,8 +163,22 @@ def tags_filter(src: str, dst: str) -> str:
 
 
 def merge(sources: Sequence[str], dst: str) -> str:
-    """Merge sorted extracts into ``dst``, writing an object found in several only once."""
-    _osmium("merge", *sources, "-o", dst)
+    """Merge sorted extracts into ``dst``, writing an object found in several only once.
+
+    Geofabrik does not cut all its regions from the same state of the map, so
+    a way on the border of two regions can be in both in two versions. A plain
+    ``osmium merge`` drops only exact copies and would write both, and a file
+    with the same way twice cannot be read (``Way ID twice in input``). The
+    extracts are therefore merged as versions of one history, of which the
+    latest of every object is kept.
+    """
+    history = dst + ".history.osh.pbf"
+    try:
+        _osmium("merge", "--with-history", *sources, "-o", history)
+        _osmium("time-filter", history, "-o", dst)
+    finally:
+        if os.path.exists(history):
+            os.remove(history)
     return dst
 
 
