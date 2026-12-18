@@ -435,6 +435,10 @@ class PbfLayoutSource:
         self._polygon_covered_icaos: set = set()
         self._read_count = 0
 
+    def load(self) -> None:
+        """Read the extract now, so that one that cannot be read fails here, once."""
+        self._load()
+
     def _load(self) -> gpd.GeoDataFrame:
         if self._features is None:
             self._features = read_aeroway_features(self.pbf_path)

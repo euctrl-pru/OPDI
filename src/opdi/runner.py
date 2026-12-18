@@ -271,6 +271,13 @@ def _step_00b_airport_layouts(spark, config, **kwargs):
     layout_gen.create_table_if_not_exists()
     success, failed = layout_gen.process_all()
     print(f"  Processed {len(success)} airports, {len(failed)} failed.")
+    if failed and not success:
+        # No airport at all is not "not mapped in OpenStreetMap": the step wrote
+        # no table, and every later step would stop on the missing layouts.
+        raise RuntimeError(
+            f"step 00b built no airport layout ({len(failed)} airports failed); "
+            "see the errors above"
+        )
     if failed:
         # Expected: airports outside the extract, or not mapped in
         # OpenStreetMap. Printed so the count is not mistaken for a failure.
